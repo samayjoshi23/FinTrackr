@@ -91,8 +91,8 @@ export class QuickAdd {
   private queue: FileQueue | null = null;
   /** Statement rows that were read, and the entry each became. */
   private readonly seen = new Map<string, number>();
-  /** Text that was already tried and not understood: a new recording replaces it. */
-  private failedText = '';
+  /** Words in the box that came from the mic. Left there when not understood, until the next recording. */
+  private readonly spoken = signal('');
   private wrongAnswers = 0;
   /** Goes up when the pop-up closes, so late results of an earlier run are dropped. */
   private run = 0;
@@ -111,11 +111,13 @@ export class QuickAdd {
     history: this.history(),
   }));
   readonly placeholder = computed(() => {
+    if (this.recording()) return 'Listening…';
+    const hold = this.speech.supported ? 'Hold the mic or type: ' : '';
     switch (this.question()?.field) {
       case undefined:
         return this.entries().length
           ? 'Add more, or "make lunch 250"'
-          : '450 lunch, 1200 electricity by card';
+          : `${hold}450 lunch, 1200 electricity by card`;
       case 'amount':
       case 'unusual':
         return 'Amount';
@@ -132,10 +134,10 @@ export class QuickAdd {
   readonly needsBalanceAnswer = computed(() => this.isStatement() && this.balanceIncluded() === null);
   readonly busy = computed(() => this.saving() || this.step() !== 'ready');
   readonly recording = computed(() => ['starting', 'listening'].includes(this.speech.state()));
-  /** The box, with the words of a running recording as they are recognised. */
-  readonly shownText = computed(() =>
-    this.speech.state() === 'off' ? this.text() : [this.text(), this.speech.heard()].filter(Boolean).join(' '),
-  );
+  /** The box, or the words of a running recording as they are recognised. */
+  readonly shownText = computed(() => (this.speech.state() === 'off' ? this.text() : this.speech.heard()));
+  /** Typed text is waiting: the mic button becomes "Add". */
+  readonly typing = computed(() => !!this.text().trim() && this.text() !== this.spoken());
   readonly canReset = computed(
     () => !this.saving() && (this.step() !== 'ready' || !!this.entries().length || !!this.text() || !!this.error()),
   );
@@ -152,13 +154,14 @@ export class QuickAdd {
   }
 
   holdMic(event?: PointerEvent): void {
-    if (this.busy() || (event && event.button !== 0)) return;
+    if (this.busy() || this.typing() || (event && event.button !== 0)) return;
     // Keeps the button "held" when the finger slides off it.
     (event?.target as Element | undefined)?.setPointerCapture?.(event!.pointerId);
     this.error.set('');
-    if (this.text() === this.failedText) this.text.set('');
+    this.text.set('');
     this.speech.hold(this.language(), (heard) => {
-      this.text.update((typed) => [typed, heard].filter(Boolean).join(' '));
+      this.spoken.set(heard);
+      this.text.set(heard);
       void this.send().then(() => !this.text() && this.said.set(heard));
     });
   }
@@ -181,15 +184,19 @@ export class QuickAdd {
     void this.send();
   }
 
-  /** The button next to the text: first reads what is in the box, then creates the entries. */
+  /** Reads what is in the box, typed or spoken, into the list. */
   async send(): Promise<void> {
-    if (this.busy() || this.speech.state() !== 'off') return;
     const value = this.text();
-    if (!value.trim()) return this.save();
+    if (this.busy() || this.speech.state() !== 'off' || !value.trim()) return;
     this.said.set('');
     if (this.entries().length) this.sendReply(value);
     else await this.readText();
-    this.failedText = this.text();
+  }
+
+  /** The button at the bottom. Closing would lose text that isn't in the list yet. */
+  create(): void {
+    if (this.typing()) this.error.set('Tap Add to include your text, or clear it first.');
+    else void this.save();
   }
 
   private async readText(): Promise<void> {
@@ -233,6 +240,7 @@ export class QuickAdd {
           if (stale()) return;
           this.passwordWrong.set(e.wrong);
           this.step.set('password');
+          this.showEnd();
           return;
         }
         if (stale()) return;
@@ -271,6 +279,7 @@ export class QuickAdd {
     this.error.set('');
     this.progress.set(label);
     this.step.set('working');
+    this.showEnd();
     try {
       await this.loadContext();
       if (stale()) return;
@@ -318,13 +327,18 @@ export class QuickAdd {
     this.append(entries);
   }
 
-  /** New rows go below the ones already there, and into view unless there is something to answer. */
+  /** New rows go below the ones already there. */
   private append(entries: DraftEntry[]): void {
     this.entries.update((list) => [...list, ...entries]);
+    this.showEnd();
+  }
+
+  /** The newest rows and anything to answer are at the end of the list, next to the text box. */
+  private showEnd(): void {
     afterNextRender(
       () => {
         const list = this.list()?.nativeElement;
-        list?.scrollTo({ top: this.question() || this.needsBalanceAnswer() ? 0 : list.scrollHeight });
+        if (list) list.scrollTop = list.scrollHeight;
       },
       { injector: this.injector },
     );
@@ -353,7 +367,11 @@ export class QuickAdd {
     if (this.wrongAnswers >= 2) {
       // Asking a third time won't help: open the entry so it can be filled in by hand.
       this.editing.set(question.entryIds[0]);
-      this.error.set('Still not clear. Fill it in below.');
+      this.error.set('Still not clear. Fill it in on its row.');
+      afterNextRender(
+        () => this.list()?.nativeElement.querySelector('[aria-expanded="true"]')?.scrollIntoView({ block: 'start' }),
+        { injector: this.injector },
+      );
     } else {
       this.error.set("I didn't get that. Try again.");
     }
@@ -366,6 +384,7 @@ export class QuickAdd {
     }
     this.entries.set(next);
     this.cleared();
+    this.showEnd();
   }
 
   private sendCommand(value: string): void {
@@ -388,6 +407,7 @@ export class QuickAdd {
         return;
       case 'change':
         noteRepeats(command.entries.slice(this.entries().length), this.history());
+        if (command.entries.length > this.entries().length) this.showEnd();
         this.entries.set(command.entries);
         return this.cleared();
       case 'add':
@@ -409,13 +429,16 @@ export class QuickAdd {
 
   private cleared(): void {
     this.text.set('');
+    this.spoken.set('');
     this.error.set('');
+    this.speech.error.set('');
     this.wrongAnswers = 0;
   }
 
   skipQuestion(): void {
     for (const id of this.question()?.entryIds ?? []) this.patch(id, { selected: false });
     this.cleared();
+    this.showEnd();
   }
 
   remove(id: number): void {

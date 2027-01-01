@@ -184,4 +184,80 @@ describe('quick add pop-up', () => {
     await popup.save();
     expect(saveAll.mock.calls[0][1].statementInBalance).toBe(true);
   });
+
+  describe('buttons', () => {
+    const panel = () => document.querySelector('.modal-panel')!;
+    const button = (name: RegExp) =>
+      [...panel().querySelectorAll('button')].find((b) => name.test(b.getAttribute('aria-label') ?? b.textContent!.trim()));
+    const bottom = () => [...panel().querySelectorAll('button')].at(-1)!;
+    const label = () => bottom().textContent!.replace(/\s+/g, ' ').trim();
+
+    beforeEach(() => vi.stubGlobal('SpeechRecognition', class {}));
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('turns the mic into Add while typing, and back once the text is in the list', async () => {
+      const fixture = await open();
+      const popup = fixture.componentInstance;
+      expect(label()).toBe('Create transactions');
+      expect(bottom().disabled).toBe(true);
+      await say(popup, 'lunch 200');
+      await fixture.whenStable();
+      expect(label()).toBe('Create 1 transaction');
+
+      for (const count of [2, 3]) {
+        expect(button(/^Hold to speak/)).toBeTruthy();
+        expect(button(/^Add$/)).toBeUndefined();
+        popup.text.set('chai 20');
+        await fixture.whenStable();
+        expect(button(/^Hold to speak/)).toBeUndefined();
+        button(/^Add$/)!.click();
+        await fixture.whenStable();
+        expect(label()).toBe(`Create ${count} transactions`);
+      }
+      expect(popup.text()).toBe('');
+      expect(button(/^Hold to speak/)).toBeTruthy();
+    });
+
+    it('keeps the mic after a recording that was not understood, until the words are changed', async () => {
+      const fixture = await open();
+      const popup = fixture.componentInstance;
+      await say(popup, 'lunch 200 dinner 300');
+      await say(popup, 'remove the thing');
+      await fixture.whenStable();
+      expect(popup.text()).toBe('remove the thing');
+      expect(button(/^Hold to speak/)).toBeTruthy();
+      popup.text.set('remove the dinner');
+      await fixture.whenStable();
+      expect(button(/^Add$/)).toBeTruthy();
+    });
+
+    it('does not create while typed text is not in the list yet, nor on Enter in the empty box', async () => {
+      const fixture = await open();
+      const popup = fixture.componentInstance;
+      await say(popup, 'lunch 200');
+      popup.text.set('chai 20');
+      await fixture.whenStable();
+      bottom().click();
+      expect(popup.error()).toContain('Tap Add');
+      await popup.send();
+      await popup.send();
+      expect(popup.error()).toBe('');
+      expect(saveAll).not.toHaveBeenCalled();
+      popup.create();
+      await vi.waitFor(() => expect(saveAll).toHaveBeenCalledTimes(1));
+      expect(saveAll.mock.calls[0][0]).toHaveLength(2);
+    });
+
+    it('hides the other buttons while speaking', async () => {
+      const fixture = await open();
+      const popup = fixture.componentInstance;
+      popup.speech.state.set('listening');
+      await fixture.whenStable();
+      expect(button(/^Start again/)).toBeUndefined();
+      expect(panel().querySelector('select')).toBeNull();
+      expect(panel().querySelector('input[type=file]')).toBeNull();
+      expect(panel().querySelector('app-recording-bar')).not.toBeNull();
+      expect(button(/^Let go to stop/)).toBeTruthy();
+    });
+  });
 });
