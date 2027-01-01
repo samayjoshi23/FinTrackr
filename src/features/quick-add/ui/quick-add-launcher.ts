@@ -33,7 +33,7 @@ const MIN_SCROLL = 6;
           away() ? 'translate-y-28 opacity-0 pointer-events-none' : ''
         }}"
         aria-label="Magic Add: by voice, photo or file"
-        (click)="opener.show()"
+        (click)="open.set(true)"
       >
         <ico name="ai-sparkles" size="md"></ico>
       </button>
@@ -45,8 +45,7 @@ const MIN_SCROLL = 6;
 })
 export class QuickAddLauncher {
   private readonly router = inject(Router);
-  protected readonly opener = inject(QuickAddOpener);
-  protected readonly open = this.opener.open;
+  protected readonly open = inject(QuickAddOpener).open;
   /** Slid out of sight while scrolling down. */
   readonly away = signal(false);
   readonly visible = toSignal(

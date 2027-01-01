@@ -217,7 +217,7 @@
   </header>
 
   <app-install-banner />
-  <app-quick-add-intro />
+  <app-whats-new [accountName]="selectedAccount()?.name ?? ''" (switchAccount)="openAccountSwitcher()" />
 
   <!-- Quick Actions -->
   <div class="flex flex-col gap-3 mb-3">

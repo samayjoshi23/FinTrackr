@@ -1,0 +1,77 @@
+<app-modal
+  [(open)]="open"
+  title="What's new"
+  [fullSize]="true"
+  [closeOnBackdrop]="false"
+  [bodyTemplate]="body"
+  (closed)="closed()"
+/>
+
+<ng-template #body>
+  <div class="flex flex-col gap-8 pb-6">
+    <section class="flex flex-col gap-5" aria-label="Magic Add">
+      <div class="flex items-center gap-3 rounded-2xl bg-primary-light p-4">
+        <div class="h-12 w-12 shrink-0 rounded-full button-primary">
+          <ico name="ai-sparkles" size="md"></ico>
+        </div>
+        <div class="min-w-0 flex-1">
+          <h3 class="title-font text-lg font-semibold">Magic Add</h3>
+          <p class="text-sm text-secondary">Skip the forms. Just tell it what you spent.</p>
+        </div>
+        <button
+          type="button"
+          class="button-primary h-9 shrink-0 rounded-full px-4 text-sm font-medium"
+          aria-label="Try Magic Add now"
+          (click)="tryMagicAdd()"
+        >
+          Try now
+        </button>
+      </div>
+
+      <ng-container *ngTemplateOutlet="list; context: { title: 'How you can add', rows: ways }"></ng-container>
+      <ng-container *ngTemplateOutlet="list; context: { title: 'What it can add', rows: adds }"></ng-container>
+
+      <p class="text-sm text-secondary">
+        You check the list before anything is saved. Open it any time from the green stars button.
+      </p>
+    </section>
+
+    <section class="flex items-center gap-3 rounded-2xl bg-secondary-light p-4" aria-label="Switch accounts faster">
+      <div class="min-w-0 flex-1">
+        <h3 class="title-font text-base font-semibold">Switch accounts faster</h3>
+        <p class="text-sm text-secondary">
+          Tap your account name
+          @if (accountName(); as name) {
+            (<span class="font-medium text-[var(--color-text)] break-words">{{ name }}</span>)
+          }
+          at the top of Home.
+        </p>
+      </div>
+      <button
+        type="button"
+        class="button-primary h-9 shrink-0 rounded-full px-4 text-sm font-medium"
+        aria-label="Try switching accounts now"
+        (click)="trySwitching()"
+      >
+        Try now
+      </button>
+    </section>
+  </div>
+</ng-template>
+
+<ng-template #list let-title="title" let-rows="rows">
+  <div class="flex flex-col gap-3">
+    <h4 class="text-sm font-medium text-secondary">{{ title }}</h4>
+    <ul class="flex flex-col gap-4">
+      @for (row of rows; track row.icon) {
+        <li class="flex items-start gap-3">
+          <ico [name]="row.icon" size="md" class="mt-0.5 shrink-0 text-primary"></ico>
+          <div class="min-w-0">
+            <p class="text-sm font-semibold">{{ row.title }}</p>
+            <p class="text-sm text-secondary">{{ row.text }}</p>
+          </div>
+        </li>
+      }
+    </ul>
+  </div>
+</ng-template>

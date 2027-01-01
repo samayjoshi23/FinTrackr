@@ -1,13 +1,16 @@
 <ng-template #overlayShell>
   @if (open() || closing()) {
     <div
-      class="modal-backdrop fixed inset-0 z-[1] flex items-end justify-center bg-black/40 p-4 sm:items-center"
+      class="modal-backdrop fixed inset-0 z-[1] flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
+      [class.p-4]="!fullSize()"
       [class.modal-backdrop--closing]="closing()"
       (click)="onBackdropClick()"
       role="presentation"
     >
       <div
-        class="modal-panel bg-[var(--color-bg)] max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[var(--color-border)] p-4 shadow-xl"
+        class="modal-panel bg-[var(--color-bg)] w-full overflow-y-auto border-[var(--color-border)] px-4 pb-4 shadow-xl sm:max-h-[90vh] sm:max-w-lg sm:rounded-2xl sm:border {{
+          fullSize() ? 'h-full sm:h-auto' : 'max-h-[90vh] max-w-lg rounded-2xl border pt-4'
+        }}"
         [class.modal-panel--closing]="closing()"
         (click)="$event.stopPropagation()"
         (transitionend)="onPanelTransitionEnd($event)"
@@ -16,7 +19,11 @@
         [attr.aria-label]="title() || null"
       >
         @if (title() || closable()) {
-          <div class="mb-3 flex items-start justify-between gap-3">
+          <div
+            class="mb-3 flex justify-between gap-3 {{
+              fullSize() ? 'sticky top-0 z-10 items-center bg-[var(--color-bg)] py-4' : 'items-start'
+            }}"
+          >
             @if (title()) {
               <h2
                 class="title-font flex items-center gap-2 text-lg font-semibold text-[var(--color-title-font)]"
@@ -30,7 +37,7 @@
               <span></span>
             }
             @if (closable()) {
-              <button type="button" class="modal-close-btn" (click)="close()" aria-label="Close">
+              <button type="button" class="modal-close-btn" [class.modal-close-btn--large]="fullSize()" (click)="close()" aria-label="Close">
                 <ico name="times" size="sm"></ico>
               </button>
             }

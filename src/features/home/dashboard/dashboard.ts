@@ -21,12 +21,12 @@ import { SignedAmountPipe } from '../../../shared/pipes/signed-amount.pipe';
 import { RecordAction, RecordActionType } from '../../../shared/enums/recordActions.enum';
 import { NotificationService } from '../../../features/notifications/notification.service';
 import { AuthService } from '../../../core/auth/auth.service';
-import { QuickAddIntro } from '../../quick-add/ui/quick-add-intro';
+import { WhatsNew } from '../whats-new/whats-new';
 import { PrivacyPreferencesService } from '../../../core/services/privacy-preferences.service';
 
 @Component({
   selector: 'app-dashboard',
-  imports: [CommonModule, OverlayModule, Icon, TransactionDetailModal, SignedAmountPipe, InstallBanner, QuickAddIntro],
+  imports: [CommonModule, OverlayModule, Icon, TransactionDetailModal, SignedAmountPipe, InstallBanner, WhatsNew],
   templateUrl: './dashboard.html',
   styleUrl: './dashboard.css',
 })

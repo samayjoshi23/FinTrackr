@@ -59,6 +59,9 @@ export class Modal {
   readonly bodyTemplate = input.required<TemplateRef<unknown>>();
   readonly templateContext = input<Record<string, unknown>>({});
 
+  /** Fills the screen on phones; a tall dialog on wider screens. */
+  readonly fullSize = input(false);
+
   readonly closable = input(true);
   readonly closeOnBackdrop = input(true);
 

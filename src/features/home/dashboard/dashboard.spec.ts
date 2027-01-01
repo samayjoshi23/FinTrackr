@@ -20,6 +20,7 @@ describe('dashboard account switcher', () => {
   let selected = accounts[0];
 
   beforeEach(() => {
+    localStorage.setItem('fintrackr-whats-new', '2027-01');
     selected = accounts[0];
     selectAccount.mockReset().mockImplementation(async (id: string) => (selected = accounts.find((a) => a.id === id)!));
     TestBed.configureTestingModule({
@@ -36,6 +37,8 @@ describe('dashboard account switcher', () => {
       ],
     });
   });
+
+  afterEach(() => localStorage.removeItem('fintrackr-whats-new'));
 
   async function open() {
     const fixture = TestBed.createComponent(Dashboard);
@@ -85,5 +88,13 @@ describe('dashboard account switcher', () => {
     await page.fixture.whenStable();
     expect(page.items()).toHaveLength(2);
     expect(page.navigate).not.toHaveBeenCalled();
+  });
+
+  it('opens from "Try now" in the What\'s new pop-up, which then never returns', async () => {
+    localStorage.removeItem('fintrackr-whats-new');
+    const page = await open();
+    document.querySelector<HTMLElement>('[aria-label="Try switching accounts now"]')!.click();
+    await vi.waitFor(() => expect(page.items()).toHaveLength(2), 2000);
+    expect(localStorage.getItem('fintrackr-whats-new')).toBe('2027-01');
   });
 });

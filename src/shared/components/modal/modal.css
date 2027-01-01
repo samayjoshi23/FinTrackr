@@ -93,6 +93,14 @@
   cursor: pointer;
 }
 
+.modal-close-btn--large {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-secondary) 20%, transparent);
+  color: var(--color-text);
+}
+
 .modal-close-btn:hover {
   background: var(--color-bg);
 }

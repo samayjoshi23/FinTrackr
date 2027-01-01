@@ -31,7 +31,7 @@ const KEEP_KEYS = new Set<string>([
   'userProfile',
   'fintrackr-device-id',
   'fintrackr:idb-recovery',
-  'fintrackr-quick-add-used',
+  'fintrackr-whats-new',
   STORAGE_KEY,
 ]);
 
