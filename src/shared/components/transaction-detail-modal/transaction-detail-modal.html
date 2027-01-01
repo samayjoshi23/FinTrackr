@@ -158,6 +158,12 @@
               <dd class="min-w-0 text-right font-medium">{{ tx.date | date: 'mediumDate' }}</dd>
             </div>
           }
+          @if (tx.createdAt) {
+            <div class="flex justify-between gap-4">
+              <dt class="text-secondary shrink-0">Recorded on</dt>
+              <dd class="min-w-0 text-right font-medium">{{ tx.createdAt | date: 'medium' }}</dd>
+            </div>
+          }
           @if (tx.updatedAt && tx.createdAt && tx.updatedAt.getTime() !== tx.createdAt.getTime()) {
             <div class="flex justify-between gap-4">
               <dt class="text-secondary shrink-0">Last updated</dt>

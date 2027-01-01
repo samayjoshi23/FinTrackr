@@ -1,0 +1,381 @@
+<app-modal
+  [(open)]="open"
+  title="Magic Add"
+  titleIcon="ai-sparkles"
+  [bodyTemplate]="body"
+  [closable]="!saving()"
+  [closeOnBackdrop]="!busy() && !entries().length"
+  (closed)="onClosed()"
+></app-modal>
+
+<ng-template #body>
+  <div class="flex flex-col gap-3 max-h-[calc(90vh-5rem)]">
+    <div #list class="flex flex-col gap-3 overflow-y-auto" [class.min-h-32]="entries().length">
+      @if (entries().length) {
+        <ul class="flex flex-col gap-2">
+          @for (e of entries(); track e.id) {
+            <li class="card rounded-2xl p-3" [class.opacity-60]="!e.selected || e.status === 'saved'">
+              <div class="flex items-start gap-3">
+                @if (e.status === 'saving') {
+                  <ico name="circle-notch-loader" size="sm" [spin]="true"></ico>
+                } @else if (e.status === 'saved') {
+                  <ico name="tick" size="sm" class="text-primary"></ico>
+                } @else if (!e.blocked) {
+                  <input
+                    type="checkbox"
+                    class="mt-1 shrink-0"
+                    [attr.aria-label]="'Add ' + (e.description || 'entry')"
+                    [checked]="e.selected"
+                    [disabled]="saving()"
+                    (change)="patch(e.id, { selected: !e.selected })"
+                  />
+                }
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-semibold truncate">{{ e.description || 'No description yet' }}</p>
+                  <p class="text-xs text-secondary">
+                    {{ e.confirm.includes('date') ? 'No day yet' : day(e.date) }} ·
+                    {{ e.category || 'No category yet' }} · {{ e.payment }}
+                  </p>
+                  @if (e.kind === 'split' && !e.blocked) {
+                    <p class="text-xs text-secondary">Split in {{ splitText(e) }}</p>
+                  }
+                  @if (e.blocked) {
+                    <p class="text-xs text-red-600">Not added: {{ e.blocked }}</p>
+                  } @else if (e.status === 'failed') {
+                    <p class="text-xs text-red-600">Not added. Something went wrong while saving.</p>
+                  } @else if (e.duplicate && e.status === 'open') {
+                    <p class="text-xs text-secondary">Looks like one you already have. Tick it to add it anyway.</p>
+                  } @else if (e.check && e.status === 'open') {
+                    <p class="text-xs text-secondary">{{ e.check }}</p>
+                  }
+                </div>
+                <div class="shrink-0 flex flex-col items-end gap-1">
+                  <p class="text-base font-semibold" [class.text-income]="e.kind === 'income'">
+                    @if (e.amount !== null) {
+                      {{ e.kind === 'income' ? '+' : e.kind === null ? '' : '−' }}{{ money(e.amount) }}
+                    } @else {
+                      ?
+                    }
+                  </p>
+                  @if (e.status === 'open' || e.status === 'failed') {
+                    <div class="-mr-2 -mb-2 flex">
+                      @if (!e.blocked) {
+                        <button
+                          type="button"
+                          class="bg-transparent! text-[var(--color-secondary)]! p-2"
+                          [attr.aria-label]="'Edit ' + (e.description || 'entry')"
+                          [attr.aria-expanded]="editing() === e.id"
+                          [disabled]="saving()"
+                          (click)="editing.set(editing() === e.id ? null : e.id)"
+                        >
+                          <ico name="pencil" size="sm"></ico>
+                        </button>
+                      }
+                      <button
+                        type="button"
+                        class="bg-transparent! text-red-600! p-2"
+                        [attr.aria-label]="'Delete ' + (e.description || 'entry')"
+                        [disabled]="saving()"
+                        (click)="remove(e.id)"
+                      >
+                        <ico name="trash" size="sm"></ico>
+                      </button>
+                    </div>
+                  }
+                </div>
+              </div>
+
+              @if (editing() === e.id && !saving()) {
+                <div class="grid grid-cols-2 gap-2 mt-3 [&>*]:bg-[var(--color-bg)]!">
+                  <input
+                    type="text"
+                    class="col-span-2"
+                    aria-label="Description"
+                    placeholder="What is this for?"
+                    [maxlength]="limits.transactionDescriptionMax"
+                    [ngModel]="e.description"
+                    (ngModelChange)="patch(e.id, { description: $event })"
+                  />
+                  <input
+                    type="number"
+                    aria-label="Amount"
+                    placeholder="0.00"
+                    step="0.01"
+                    [ngModel]="e.amount"
+                    (ngModelChange)="setAmount(e.id, $event)"
+                  />
+                  <input
+                    type="date"
+                    class="w-full"
+                    aria-label="Transaction date"
+                    [max]="today()"
+                    [ngModel]="e.date"
+                    (ngModelChange)="setDate(e.id, $event)"
+                  />
+                  <select
+                    aria-label="Type"
+                    [ngModel]="e.kind"
+                    [disabled]="!!e.savedExpenseId"
+                    (ngModelChange)="setKind(e.id, $event)"
+                  >
+                    <option value="expense">Expense</option>
+                    <option value="income">Income</option>
+                    @if (groups().length) {
+                      <option value="split">Group split</option>
+                    }
+                  </select>
+                  <select aria-label="Payment" [ngModel]="e.payment" (ngModelChange)="patch(e.id, { payment: $event })">
+                    @for (p of payments; track p.name) {
+                      <option [value]="p.name">{{ p.name }}</option>
+                    }
+                  </select>
+                  <select
+                    class="col-span-2"
+                    aria-label="Category"
+                    [ngModel]="e.category"
+                    (ngModelChange)="patch(e.id, { category: $event })"
+                  >
+                    <option value="" disabled>Choose a category</option>
+                    @for (c of categories(); track c.uid) {
+                      <option [value]="c.name">{{ c.name }}</option>
+                    }
+                  </select>
+                </div>
+              }
+            </li>
+          }
+        </ul>
+      }
+
+      @for (note of notes(); track note) {
+        <p class="text-xs text-secondary">{{ note }}</p>
+      }
+
+      @if (said()) {
+        <p class="text-xs text-secondary">You said: “{{ said() }}”</p>
+      }
+
+      @if (isStatement()) {
+        <fieldset class="flex flex-col gap-2">
+          <legend class="text-sm font-semibold mb-2">Does your FinTrackr balance already include these?</legend>
+          <div class="flex gap-2">
+            <button
+              type="button"
+              class="button-secondary flex-1 rounded-xl py-2 text-sm"
+              [class.selected-card]="balanceIncluded() === true"
+              [attr.aria-pressed]="balanceIncluded() === true"
+              [disabled]="saving()"
+              (click)="balanceIncluded.set(true)"
+            >
+              Yes, keep my balance
+            </button>
+            <button
+              type="button"
+              class="button-secondary flex-1 rounded-xl py-2 text-sm"
+              [class.selected-card]="balanceIncluded() === false"
+              [attr.aria-pressed]="balanceIncluded() === false"
+              [disabled]="saving()"
+              (click)="balanceIncluded.set(false)"
+            >
+              No, update it
+            </button>
+          </div>
+        </fieldset>
+      }
+
+      @if (question(); as q) {
+        <section class="selected-card rounded-2xl p-3 flex flex-col gap-3" aria-live="polite">
+          <div class="flex items-start justify-between gap-2">
+            <p class="text-sm font-semibold">{{ q.text }}</p>
+            @if (questionsLeft() > 1) {
+              <span class="text-xs text-secondary shrink-0">{{ questionsLeft() }} left</span>
+            }
+          </div>
+          @if (q.options.length) {
+            <div class="flex flex-wrap gap-2">
+              @for (o of q.options; track o.value) {
+                <button
+                  type="button"
+                  class="button-secondary rounded-full px-4 py-2 text-sm"
+                  [disabled]="busy()"
+                  (click)="sendReply(o.value)"
+                >
+                  {{ o.label }}
+                </button>
+              }
+            </div>
+          }
+          @if (q.typed) {
+            <p class="text-xs text-secondary">
+              {{ speech.supported ? 'Type the answer below, or hold the mic and say it.' : 'Type the answer below.' }}
+            </p>
+          }
+          <button
+            type="button"
+            class="self-start bg-transparent! text-[var(--color-secondary)]! text-xs underline"
+            [disabled]="busy()"
+            (click)="skipQuestion()"
+          >
+            Don't add {{ q.entryIds.length > 1 ? 'these' : 'this' }}
+          </button>
+        </section>
+      }
+
+      @if (step() === 'working') {
+        <div class="flex items-center justify-center gap-2 py-4 text-sm" role="status">
+          <ico name="circle-notch-loader" size="sm" [spin]="true"></ico>
+          {{ progress() }}
+        </div>
+      } @else if (step() === 'password') {
+        <form class="flex flex-col gap-3" (ngSubmit)="sendPassword()">
+          <label for="qa-password" class="text-sm">
+            {{ passwordWrong() ? "That password didn't work. Try again." : 'This PDF is locked. Enter its password.' }}
+          </label>
+          <input
+            id="qa-password"
+            name="password"
+            type="password"
+            autocomplete="off"
+            [ngModel]="password()"
+            (ngModelChange)="password.set($event)"
+          />
+          <p class="text-xs text-secondary">It is only used on this device and isn't saved.</p>
+          <div class="flex gap-2">
+            <button type="button" class="button-secondary flex-1 rounded-xl py-3" (click)="cancelFiles()">Back</button>
+            <button type="submit" class="button-primary flex-1 rounded-xl py-3">Open</button>
+          </div>
+        </form>
+      } @else if (!entries().length) {
+        <p class="text-xs text-secondary">
+          Photos, PDFs and CSVs are read on your device.
+          @if (speech.supported) {
+            Your browser may send your voice to its speech service.
+          }
+        </p>
+      }
+    </div>
+
+    @if (error() || speech.error(); as message) {
+      <p class="shrink-0 rounded-xl p-3 text-sm red-card text-[var(--color-text)]!" role="alert">{{ message }}</p>
+    }
+
+    <!-- 16px on iPhones: Safari zooms into the page for anything smaller. -->
+    <textarea
+      #box
+      rows="2"
+      class="resize-none shrink-0 text-sm! supports-[-webkit-touch-callout:none]:text-base!"
+      aria-label="What to add"
+      enterkeyhint="send"
+      [placeholder]="placeholder()"
+      [ngModel]="shownText()"
+      (ngModelChange)="text.set($event)"
+      [readonly]="busy() || speech.state() !== 'off'"
+      (keydown.enter)="onEnter($event)"
+    ></textarea>
+
+    <!-- As high as the recording bar, so nothing moves when the mic is held. -->
+    <div class="flex min-h-14 shrink-0 items-center gap-2">
+      @if (recording()) {
+        <app-recording-bar
+          class="mr-3 min-w-0 flex-1"
+          [secondsLeft]="speech.secondsLeft()"
+          [speaking]="speech.speaking()"
+          [heard]="speech.heard()"
+        />
+      } @else {
+        <button
+          type="button"
+          class="button-secondary mr-auto h-9 w-9 shrink-0 rounded-full disabled:opacity-60"
+          aria-label="Start again"
+          title="Start again"
+          [disabled]="!canReset()"
+          (click)="reset()"
+        >
+          <ico name="arrow-refresh" size="sm"></ico>
+        </button>
+        @if (speech.supported) {
+          <select
+            class="h-9 w-auto! px-3! py-0! text-sm! supports-[-webkit-touch-callout:none]:text-base!"
+            aria-label="Language you speak"
+            [ngModel]="language()"
+            (ngModelChange)="setLanguage($event)"
+          >
+            @for (l of languages; track l.code) {
+              <option [value]="l.code">{{ l.label }}</option>
+            }
+          </select>
+        }
+        <label
+          class="h-9 w-9 shrink-0 rounded-full button-secondary focus-within:outline-2"
+          [class.opacity-60]="busy()"
+          title="Photo, PDF or CSV"
+        >
+          <ico name="camera" size="sm"></ico>
+          <input
+            #files
+            type="file"
+            multiple
+            class="sr-only"
+            aria-label="Add a photo, PDF or CSV"
+            [accept]="accepted"
+            [disabled]="busy()"
+            (change)="onFiles(files)"
+          />
+        </label>
+      }
+      @if (typing()) {
+        <!-- The press must not take the focus: a phone would close its keyboard and move the button away. -->
+        <button
+          type="button"
+          class="button-contrast h-10 shrink-0 rounded-full px-4 text-sm font-semibold disabled:opacity-60"
+          [disabled]="busy()"
+          (mousedown)="$event.preventDefault()"
+          (click)="send(); box.focus()"
+        >
+          Add
+        </button>
+      } @else if (speech.supported) {
+        <button
+          type="button"
+          class="relative h-10 w-10 shrink-0 touch-none rounded-full transition-transform select-none [-webkit-touch-callout:none] disabled:opacity-60 {{
+            recording()
+              ? 'flex items-center justify-center scale-115 bg-red-600! text-white!'
+              : 'button-contrast'
+          }}"
+          [attr.aria-label]="recording() ? 'Let go to stop' : 'Hold to speak'"
+          [attr.aria-pressed]="recording()"
+          [disabled]="busy() || speech.state() === 'finishing'"
+          (pointerdown)="holdMic($event)"
+          (pointerup)="speech.release()"
+          (pointercancel)="speech.release()"
+          (lostpointercapture)="speech.release()"
+          (keydown.space)="holdKey($event)"
+          (keyup.space)="$event.preventDefault(); speech.release()"
+          (blur)="speech.release()"
+          (click)="clickMic($event)"
+          (contextmenu)="$event.preventDefault()"
+        >
+          @if (recording()) {
+            <span class="absolute -inset-1.5 rounded-full bg-red-600/30 animate-pulse motion-reduce:animate-none"></span>
+          }
+          <ico [name]="recording() ? 'voice-wave' : 'microphone'" size="sm" class="relative"></ico>
+        </button>
+      }
+    </div>
+
+    <hr class="shrink-0 border-[var(--color-border)]" />
+
+    <button
+      type="button"
+      class="button-primary w-full shrink-0 rounded-xl py-3 disabled:opacity-60"
+      [disabled]="busy() || speech.state() !== 'off' || needsBalanceAnswer() || !readyCount()"
+      (click)="create()"
+    >
+      @if (saving()) {
+        Creating…
+      } @else {
+        Create {{ readyCount() || '' }} {{ readyCount() === 1 ? 'transaction' : 'transactions' }}
+      }
+    </button>
+  </div>
+</ng-template>

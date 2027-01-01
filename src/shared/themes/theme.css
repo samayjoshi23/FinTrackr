@@ -300,6 +300,21 @@ button {
   color: var(--color-white);
 }
 
+/* ----- Contrast: black on light, white on dark ----- */
+.button-contrast {
+  background-color: var(--color-tertiary-inverse);
+  color: var(--color-tertiary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  transition: transform 0.2s ease-in-out;
+}
+.button-contrast:active {
+  transform: scale(0.97);
+}
+
 /* ============= End of Other Colors ============= */
 
 /* ================= Theme Toggle Switch (checkbox-based) =================

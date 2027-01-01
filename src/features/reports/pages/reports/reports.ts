@@ -1,6 +1,8 @@
 import { Component, inject, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { AccountsService } from '../../../accounts/accounts.service';
+import { QuickAddEvents } from '../../../quick-add/quick-add-events.service';
 import { ReportsService } from '../../reports.service';
 import { Icon } from '../../../../shared/components/icon/icon';
 import {
@@ -69,6 +71,12 @@ export class Reports implements OnInit {
     { label: '6M', value: '6M' },
     { label: '1Y', value: '1Y' },
   ];
+
+  constructor() {
+    inject(QuickAddEvents)
+      .saved$.pipe(takeUntilDestroyed())
+      .subscribe(() => void this.ngOnInit());
+  }
 
   async ngOnInit() {
     const account = await this.accountsService.getSelectedAccount();

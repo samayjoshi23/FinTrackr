@@ -25,14 +25,9 @@ import { Firestore, doc, getDoc, serverTimestamp, setDoc } from '@angular/fire/f
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { BiometricLockService } from '../services/biometric-lock.service';
 import { FirestoreCacheService } from '../offline/firestore-cache.service';
-import { SyncService } from '../offline/sync.service';
-import { FcmService } from '../../features/notifications/fcm.service';
-import { NotificationService } from '../../features/notifications/notification.service';
-import { AccountsService } from '../../features/accounts/accounts.service';
-import { GroupExpensesService } from '../../features/groups/group-expenses.service';
-import { GroupSettlementsService } from '../../features/groups/group-settlements.service';
-import { UsersLookupService } from '../../services/users-lookup.service';
-import { NotificationPreferencesService } from '../../features/notifications/notification-preferences.service';
+import { IndexedDbCacheService } from '../offline/indexed-db-cache.service';
+import { indexedDbConfig } from '../offline/indexed-db.config';
+import type { UserSessionService } from './user-session.service';
 import { date } from '../date';
 import { environment } from '../../environment/environment';
 
@@ -76,16 +71,10 @@ export class AuthService {
   private readonly googleProvider = new GoogleAuthProvider();
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
-  private readonly syncService = inject(SyncService);
-  private readonly fcmService = inject(FcmService);
-  private readonly notificationService = inject(NotificationService);
-  private readonly accountsService = inject(AccountsService);
-  private readonly groupExpensesService = inject(GroupExpensesService);
-  private readonly groupSettlementsService = inject(GroupSettlementsService);
-  private readonly usersLookup = inject(UsersLookupService);
+  private readonly localData = inject(IndexedDbCacheService);
   private readonly biometricLock = inject(BiometricLockService);
   private readonly firestoreCache = inject(FirestoreCacheService);
-  private readonly notificationPrefs = inject(NotificationPreferencesService);
+  private session: Promise<UserSessionService> | null = null;
 
   readonly user$ = user(this.auth);
   userProfile = signal<UserProfile | null>(null);
@@ -101,20 +90,38 @@ export class AuthService {
         // Re-hydrate the cached profile from Firestore on every authenticated emission
         // (login AND session restore). Recovers gracefully if localStorage was cleared.
         void this.ensureUserProfileCached(u.uid);
-        void this.notificationService.init(u.uid);
-        void this.notificationPrefs.init(u.uid);
-        void this.fcmService.initForUser(u.uid);
-        this.accountsService.initRealtime(u.uid);
+        void this.startSession(u.uid);
       } else {
-        void this.notificationService.clearAll();
-        this.accountsService.stopRealtime();
-        // Release per-group live listeners so a signed-out session doesn't keep
-        // charging Firestore quota. Transactions/budgets listeners tear down
-        // automatically when `selectedAccount` clears (their effect rebinds to null).
-        this.groupExpensesService.stopAllGroupListeners();
-        this.groupSettlementsService.stopAllGroupListeners();
+        void this.stopSession();
       }
     });
+  }
+
+  /** Loaded on first use, so signed-out visitors don't download it (see {@link UserSessionService}). */
+  private loadSession(): Promise<UserSessionService> {
+    this.session ??= import('./user-session.service').then(
+      (m) => this.injector.get(m.UserSessionService),
+    );
+    // A failed download must not be remembered: the next try may work.
+    this.session.catch(() => (this.session = null));
+    return this.session;
+  }
+
+  private async startSession(uid: string): Promise<void> {
+    try {
+      const session = await this.loadSession();
+      // Signed out while it was loading.
+      if (this.auth.currentUser?.uid === uid) session.start(uid);
+    } catch (e) {
+      console.error('Could not start sync and notifications', e);
+    }
+  }
+
+  private async stopSession(): Promise<void> {
+    const session = await this.session?.catch(() => null);
+    if (session) session.stop();
+    // Nothing ran yet, but an earlier session may have left notifications on this device.
+    else await this.localData.clear('notifications');
   }
 
   async signupWithEmail(fullName: string, email: string, password: string) {
@@ -295,23 +302,18 @@ export class AuthService {
     const uid = this.auth.currentUser?.uid ?? null;
 
     try {
-      await this.fcmService.teardown(uid).catch(() => {
-        /* FCM optional — non-fatal */
-      });
+      await (await this.loadSession().catch(() => null))?.removeDevice(uid);
       await signOut(this.auth);
-      // notificationService.clearAll() is triggered by the auth-state subscriber
+      // UserSessionService.stop() is triggered by the auth-state subscriber
       // in the constructor when user becomes null after signOut.
     } finally {
       // ── Purge every scrap of the previous session ────────────────────────
       try {
-        await this.syncService.clearAllData();
+        await (await this.loadSession()).clearData();
       } catch {
-        /* IndexedDB unavailable — non-fatal */
+        // The session code couldn't be loaded, or failed half-way: the data must still go.
+        for (const { store } of indexedDbConfig.objectStoresMeta) await this.localData.clear(store);
       }
-      // Session memos not covered by clearAllData.
-      this.notificationPrefs.teardown();
-      this.usersLookup.resetDirectory();
-      this.syncService.failedEntries.set([]);
       this.userProfile.set(null);
 
       for (const key of LOGOUT_LOCAL_STORAGE_KEYS) {

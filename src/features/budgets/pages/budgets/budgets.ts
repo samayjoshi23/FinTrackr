@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { Icon } from '../../../../shared/components/icon/icon';
 import { ConfirmPrompt } from '../../../../shared/components/confirm-prompt/confirm-prompt';
@@ -7,6 +8,7 @@ import { AccountsService } from '../../../accounts/accounts.service';
 import { BudgetsService } from '../../budgets.service';
 import { TransactionsService } from '../../../transactions/transactions.service';
 import { CategoriesService } from '../../../categories/categories.service';
+import { QuickAddEvents } from '../../../quick-add/quick-add-events.service';
 import { ReportsService } from '../../../reports/reports.service';
 import { NotifierService } from '../../../../shared/components/notifier/notifier.service';
 import { BudgetPlan } from '../../../../shared/models/budget.model';
@@ -309,6 +311,23 @@ export class Budgets {
       if (e.budget !== null && e.budget > 0) sum += e.budget;
     }
     return sum;
+  }
+
+  constructor() {
+    inject(QuickAddEvents)
+      .saved$.pipe(takeUntilDestroyed())
+      .subscribe(() => void this.refreshSpending());
+  }
+
+  /** New transactions, without the loading state or losing the chosen month. */
+  private async refreshSpending(): Promise<void> {
+    try {
+      this.transactions.set((await this.transactionsService.getTransactions()) ?? []);
+    } catch (e) {
+      console.error('Could not refresh the budget spending', e);
+    }
+    await this.loadAvailableMonths();
+    await this.refreshHistoricalReport();
   }
 
   async ngOnInit() {

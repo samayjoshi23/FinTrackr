@@ -32,6 +32,31 @@
                 "glob": "**/*",
                 "input": "src/assets",
                 "output": "assets"
+              },
+              {
+                "glob": "{tesseract.esm.min.js,worker.min.js}",
+                "input": "node_modules/tesseract.js/dist",
+                "output": "assets/quick-add/tesseract"
+              },
+              {
+                "glob": "tesseract-core*-lstm.wasm.js",
+                "input": "node_modules/tesseract.js-core",
+                "output": "assets/quick-add/tesseract"
+              },
+              {
+                "glob": "eng.traineddata.gz",
+                "input": "node_modules/@tesseract.js-data/eng/4.0.0_best_int",
+                "output": "assets/quick-add/tesseract"
+              },
+              {
+                "glob": "{pdf.min.mjs,pdf.worker.min.mjs}",
+                "input": "node_modules/pdfjs-dist/legacy/build",
+                "output": "assets/quick-add/pdf"
+              },
+              {
+                "glob": "{jbig2,openjpeg}.wasm",
+                "input": "node_modules/pdfjs-dist/wasm",
+                "output": "assets/quick-add/pdf/wasm"
               }
             ],
             "styles": ["./src/styles.css"],

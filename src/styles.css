@@ -1,4 +1,5 @@
-@import 'tailwindcss';
+/* Only the app itself: mockups and docs elsewhere in the repo would add unused classes. */
+@import 'tailwindcss' source('./');
 @import '@angular/cdk/overlay-prebuilt.css';
 @import './shared/themes/theme.css';
 @import './shared/themes/inputs.css';

@@ -46,7 +46,9 @@ export class IconSpriteService {
     }
 
     try {
-      const res = await fetch(IconSpriteService.spriteUrl, { cache: 'force-cache' });
+      // Ask the server whether the saved copy is still current: an old one lacks newly
+      // added icons, which would then stay blank. Offline, the service worker answers.
+      const res = await fetch(IconSpriteService.spriteUrl, { cache: 'no-cache' });
       if (!res.ok) return;
       const markup = await res.text();
       if (!markup.includes('<svg')) return;

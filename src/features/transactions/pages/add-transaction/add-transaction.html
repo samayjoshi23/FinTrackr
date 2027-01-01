@@ -86,6 +86,25 @@
       }
     </div>
 
+    <!-- Transaction date -->
+    <div class="flex flex-col gap-2">
+      <label for="date" class="text-xs text-gray-400">Transaction date</label>
+      <input
+        type="date"
+        id="date"
+        name="date"
+        class="w-full"
+        [max]="today"
+        [ngModel]="transactionDate()"
+        (ngModelChange)="transactionDate.set($event)"
+        required
+        #dateCtrl="ngModel"
+      />
+      @if (dateCtrl.invalid && dateCtrl.touched) {
+        <p class="text-xs text-red-600">Choose the day of the transaction.</p>
+      }
+    </div>
+
     <!-- Source -->
     <div class="flex flex-col gap-2">
       <label for="source" class="text-xs text-gray-400">Payment Source</label>
