@@ -10,7 +10,7 @@ import {
 import { NetworkService } from './network.service';
 import { IndexedDbCacheService } from './indexed-db-cache.service';
 import { SyncQueueService } from './sync-queue.service';
-import { PostSyncCallable } from './sync-queue.model';
+import { PostSyncCallable, SyncQueueEntry } from './sync-queue.model';
 import { CachePolicyService, CacheScope, ReadCachePolicy } from './cache-policy.service';
 
 /** Firestore collection id for each IndexedDB store (pre-assigned doc ids + setDoc). */
@@ -58,8 +58,8 @@ export class OfflineCrudService {
    * Cap a Firestore call so a flaky connection (navigator says online but the server
    * is unreachable — captive portal, dead Wi-Fi) can't hang the UI. On timeout the
    * promise rejects, and callers degrade: reads fall back to cache, deletes to the
-   * sync-queue. This app runs Firestore WITHOUT persistentLocalCache, so an un-guarded
-   * `getDocs`/`deleteDoc` has no cache to fall back on and can block for a long time.
+   * sync-queue. An un-guarded write only settles once the server answers, so it can
+   * block for a long time.
    */
   private static readonly NET_TIMEOUT_MS = 8_000;
   private withTimeout<T>(p: Promise<T>): Promise<T> {
@@ -155,21 +155,26 @@ export class OfflineCrudService {
   /**
    * Background revalidation body extracted so both blocking + non-blocking paths share it.
    * Snapshots the store's epoch BEFORE the network call so a racing local-write invalidation
-   * makes `markFresh` no-op — preserving the invalidation instead of silently re-freshening
-   * the cache on top of it.
+   * discards the response: it was read before the local write, so caching it would revert
+   * that write. It then reads again, a few times at most.
    */
+  private static readonly MAX_LIST_ATTEMPTS = 3;
   private async revalidateList<T>(
     storeName: string,
     firestoreFn: () => Promise<T[]>,
     indexFilter: { indexName: string; value: IDBValidKey } | undefined,
     key: string,
   ): Promise<void> {
-    const epochAtStart = this.policy.snapshotEpoch(storeName);
     try {
-      const results = await this.withTimeout(firestoreFn());
-      await this.replaceCache(storeName, results, indexFilter);
-      await this.policy.markFresh(key, storeName, epochAtStart);
-      this.emitRefreshed(storeName);
+      for (let attempt = 0; attempt < OfflineCrudService.MAX_LIST_ATTEMPTS; attempt++) {
+        const epochAtStart = this.policy.snapshotEpoch(storeName);
+        const results = await this.withTimeout(firestoreFn());
+        const isCurrent = () => this.policy.snapshotEpoch(storeName) === epochAtStart;
+        if (!(await this.replaceCache(storeName, results, indexFilter, isCurrent))) continue;
+        await this.policy.markFresh(key, storeName, epochAtStart);
+        this.emitRefreshed(storeName);
+        return;
+      }
     } catch (e) {
       this.logReadError(storeName, e);
     }
@@ -316,8 +321,7 @@ export class OfflineCrudService {
 
   /**
    * Background single-doc revalidation body shared by blocking + non-blocking paths.
-   * Snapshots the store epoch so a racing local write's invalidation can't be silently
-   * clobbered by our trailing `markFresh` — see {@link revalidateList}.
+   * A response that raced a local write is discarded — see {@link revalidateList}.
    */
   private async revalidateOne<T>(
     storeName: string,
@@ -328,6 +332,8 @@ export class OfflineCrudService {
     const epochAtStart = this.policy.snapshotEpoch(storeName);
     try {
       const result = await this.withTimeout(firestoreFn());
+      const local = await this.cache.getByKey<Record<string, unknown>>(storeName, key);
+      if (this.isLocalNewer(storeName, local, epochAtStart)) return (local as T) ?? result;
       if (result) {
         await this.cache.put(storeName, result);
       } else {
@@ -339,6 +345,117 @@ export class OfflineCrudService {
     } catch (e) {
       this.logReadError(storeName, e);
       return ((await this.cache.getByKey<T>(storeName, key)) as T) ?? null;
+    }
+  }
+
+  /** True when a server row read since `epochAtStart` must not replace the `local` row. */
+  private isLocalNewer(
+    storeName: string,
+    local: Record<string, unknown> | null | undefined,
+    epochAtStart: number,
+  ): boolean {
+    return (
+      local?.['_pendingSync'] === true || this.policy.snapshotEpoch(storeName) !== epochAtStart
+    );
+  }
+
+  /**
+   * For services that query Firestore themselves: run `read` and cache its row, unless a
+   * local write happened meanwhile — then the local row wins. Returns the row to display.
+   */
+  async readThrough<T>(
+    storeName: string,
+    read: () => Promise<T | null>,
+    findLocal: () => Promise<T | null>,
+  ): Promise<T | null> {
+    const epochAtStart = this.policy.snapshotEpoch(storeName);
+    const server = await read();
+    const local = await findLocal();
+    if (local && this.isLocalNewer(storeName, local as Record<string, unknown>, epochAtStart)) {
+      return local;
+    }
+    if (server) await this.cache.put(storeName, server);
+    return server;
+  }
+
+  /**
+   * Change a cached row in place without queuing a Firestore write (the caller owns that).
+   * Marks in-flight network reads as outdated and notifies subscribers. `false` if uncached.
+   */
+  async patchLocalRow<T>(
+    storeName: string,
+    key: string,
+    patch: (row: T) => Partial<T>,
+  ): Promise<boolean> {
+    this.policy.noteLocalWrite(storeName);
+    const row = await this.cache.getByKey<T>(storeName, key);
+    if (!row) return false;
+    await this.cache.put(storeName, { ...row, ...patch(row) });
+    this.policy.noteLocalWrite(storeName);
+    this.emitRefreshed(storeName);
+    return true;
+  }
+
+  /** Forget a cached row without queuing a Firestore delete (the caller owns that). */
+  async dropLocalRow(storeName: string, docId: string): Promise<void> {
+    this.policy.noteLocalWrite(storeName);
+    await this.cache.delete(storeName, docId);
+    await this.policy.invalidateStore(storeName);
+    this.emitRefreshed(storeName);
+  }
+
+  /** Queue a change for the sync worker; the caller has already updated the cached row. */
+  async queueChange(
+    change: Pick<SyncQueueEntry, 'storeName' | 'operation' | 'docId' | 'payload'>,
+  ): Promise<void> {
+    await this.syncQueue.enqueue({ ...change, timestamp: Date.now() });
+  }
+
+  /** True while the document's own create is still queued, i.e. the server doesn't have it. */
+  async isCreateQueued(storeName: string, docId: string): Promise<boolean> {
+    const entries = [
+      ...(await this.syncQueue.getAllPending()),
+      ...(await this.syncQueue.getFailedEntries()),
+    ];
+    return entries.some(
+      (e) =>
+        e.storeName === storeName &&
+        e.operation === 'create' &&
+        (e.tempLocalId === docId || e.docId === docId),
+    );
+  }
+
+  /** Run a server write after earlier writes to the same document, with the usual time limit. */
+  async runRemote<R>(storeName: string, docId: string, write: () => Promise<R>): Promise<R> {
+    return (await this.runInOrder(storeName, docId, () => this.withTimeout(write()))).result;
+  }
+
+  /** Firestore writes in flight per document, so they reach the server in order. */
+  private readonly remoteWrites = new Map<string, { tail: Promise<void>; count: number }>();
+
+  /**
+   * Run `write` after every earlier write to the same document. Resolves to `true` when no
+   * newer write is waiting, i.e. the cached row now matches the server.
+   */
+  private async runInOrder<R>(
+    storeName: string,
+    docId: string,
+    write: () => Promise<R>,
+  ): Promise<{ result: R; isLatest: boolean }> {
+    const key = `${storeName}/${docId}`;
+    const slot = this.remoteWrites.get(key) ?? { tail: Promise.resolve(), count: 0 };
+    this.remoteWrites.set(key, slot);
+    slot.count++;
+    const run = slot.tail.then(write);
+    slot.tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    try {
+      const result = await run;
+      return { result, isLatest: slot.count === 1 };
+    } finally {
+      if (--slot.count === 0) this.remoteWrites.delete(key);
     }
   }
 
@@ -383,6 +500,7 @@ export class OfflineCrudService {
       (optimistic as Record<string, unknown>)['uid'] = assignedId;
     }
 
+    this.policy.noteLocalWrite(storeName);
     await this.cache.put(storeName, optimistic);
     // Do NOT re-fetch — the cache row we just wrote IS the local truth. But DO invalidate
     // the store's TTL so the next SWR read for this store is allowed to hit network and
@@ -456,6 +574,7 @@ export class OfflineCrudService {
       _pendingSync: true,
     } as unknown as T;
 
+    this.policy.noteLocalWrite(storeName);
     await this.cache.put(storeName, optimistic);
     // See {@link create} for the invalidation rationale.
     await this.policy.invalidateStore(storeName);
@@ -499,8 +618,10 @@ export class OfflineCrudService {
   ): void {
     void (async () => {
       try {
-        const result = await this.withTimeout(firestoreFn(assignedId));
-        await this.mergePendingSyncFlag(storeName, assignedId, result);
+        const { result, isLatest } = await this.runInOrder(storeName, assignedId, () =>
+          this.withTimeout(firestoreFn(assignedId)),
+        );
+        await this.mergePendingSyncFlag(storeName, assignedId, result, !isLatest);
       } catch {
         await enqueuePending();
       }
@@ -516,13 +637,18 @@ export class OfflineCrudService {
     onSuccess?: (assignedId: string, result: T) => void,
   ): void {
     void (async () => {
+      let merged: T;
       try {
-        const result = await this.withTimeout(firestoreFn(assignedId));
-        const merged = await this.mergePendingSyncFlag(storeName, assignedId, result);
-        onSuccess?.(assignedId, merged);
+        const { result, isLatest } = await this.runInOrder(storeName, assignedId, () =>
+          this.withTimeout(firestoreFn(assignedId)),
+        );
+        merged = await this.mergePendingSyncFlag(storeName, assignedId, result, !isLatest);
       } catch {
         await enqueuePending();
+        return;
       }
+      // Outside the try: the row is saved, so a failing callback must not queue it again.
+      onSuccess?.(assignedId, merged);
     })();
   }
 
@@ -539,8 +665,10 @@ export class OfflineCrudService {
   ): void {
     void (async () => {
       try {
-        await this.withTimeout(firestoreFn());
-        await this.mergePendingSyncFlag(storeName, docId, null);
+        const { isLatest } = await this.runInOrder(storeName, docId, () =>
+          this.withTimeout(firestoreFn()),
+        );
+        await this.mergePendingSyncFlag(storeName, docId, null, !isLatest);
       } catch {
         await enqueuePending();
       }
@@ -557,12 +685,15 @@ export class OfflineCrudService {
     storeName: string,
     key: string | number,
     serverResult: T | null,
+    stillPending = false,
   ): Promise<T> {
+    // Reads started before this write was acknowledged may predate it.
+    this.policy.noteLocalWrite(storeName);
     const current = await this.cache.getByKey<Record<string, unknown>>(storeName, key);
     const server = (serverResult ?? {}) as Record<string, unknown>;
     // Client patches (current cache row) win over server result — the server response
     // may be stale relative to a follow-up update that landed while we were waiting.
-    const merged = { ...server, ...(current ?? {}), _pendingSync: false } as unknown as T;
+    const merged = { ...server, ...(current ?? {}), _pendingSync: stillPending } as unknown as T;
     await this.cache.put(storeName, merged);
     return merged;
   }
@@ -583,6 +714,7 @@ export class OfflineCrudService {
       updatedAt: new Date(),
       _pendingSync: true,
     } as unknown as T;
+    this.policy.noteLocalWrite(storeName); // before the put: see `revalidateOne`
     await this.cache.put(storeName, updated);
     // See {@link create} for the invalidation rationale.
     await this.policy.invalidateStore(storeName);
@@ -591,7 +723,12 @@ export class OfflineCrudService {
     // them via `rebuildReportsForMonths`, so queuing raw patches would only race that
     // rebuild (and there's no `processUpdate` case for this store either).
     const enqueuePending = async () => {
-      if (storeName === 'monthly-reports') return;
+      if (storeName === 'monthly-reports') {
+        // Nothing will retry this patch, so an online failure must not pin the local row
+        // as "pending" forever. (Offline, the next sync pass rebuilds the month.)
+        if (this.network.isOnline()) await this.mergePendingSyncFlag(storeName, docId, null);
+        return;
+      }
       await this.syncQueue.enqueue({
         storeName,
         operation: 'update',
@@ -622,6 +759,7 @@ export class OfflineCrudService {
     firestoreFn: () => Promise<void>,
     extraPayload?: Record<string, unknown>,
   ): Promise<void> {
+    this.policy.noteLocalWrite(storeName);
     await this.cache.delete(storeName, docId);
     // See {@link create} for the invalidation rationale.
     await this.policy.invalidateStore(storeName);
@@ -636,7 +774,9 @@ export class OfflineCrudService {
       });
     };
 
-    if (!this.network.isOnline()) {
+    // While its own create is still queued the server has nothing to delete, and would say so
+    // without an error. Queue the delete behind the create, or that create brings it back.
+    if (!this.network.isOnline() || (await this.isCreateQueued(storeName, docId))) {
       await enqueuePending();
       return;
     }
@@ -664,12 +804,16 @@ export class OfflineCrudService {
    *     the delete just hasn't reached Firestore yet, so the server still returns them.
    * Everything else in the slice that the server no longer returns is pruned, so a
    * deleted or lost-access row can't linger.
+   *
+   * `isCurrent` is checked right before rows change; when it says the response is outdated
+   * nothing is written and the result is `false`.
    */
   private async replaceCache<T>(
     storeName: string,
     results: T[],
     indexFilter?: { indexName: string; value: IDBValidKey },
-  ): Promise<void> {
+    isCurrent: () => boolean = () => true,
+  ): Promise<boolean> {
     const keyField = this.getKeyField(storeName);
     const pendingDeletes = await this.syncQueue.pendingDeleteIdsForStore(storeName);
 
@@ -696,6 +840,7 @@ export class OfflineCrudService {
           localPending.add(String(key));
         }
       }
+      if (!isCurrent()) return false;
       for (const item of old) {
         const key = item[keyField] as string | number;
         if (key == null) continue;
@@ -707,6 +852,7 @@ export class OfflineCrudService {
 
     // Write server rows, but skip ids the user deleted offline (not yet synced) and ids
     // with an un-synced local edit (keep the local version), then evict pending-deletes.
+    if (!isCurrent()) return false;
     const toWrite = (results as Array<Record<string, unknown>>).filter((r) => {
       const k = String(r?.[keyField]);
       return !pendingDeletes.has(k) && !localPending.has(k);
@@ -715,6 +861,7 @@ export class OfflineCrudService {
     for (const id of pendingDeletes) {
       await this.cache.delete(storeName, id).catch(() => {});
     }
+    return true;
   }
 
   // ─── Private helpers ───────────────────────────────────────────

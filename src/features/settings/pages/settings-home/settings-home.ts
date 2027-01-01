@@ -159,6 +159,7 @@ export class SettingsHome {
   }
 
   async savePersonalInfo(form: NgForm) {
+    if (this.savingProfile) return;
     if (form.invalid) {
       form.control.markAllAsTouched();
       this.notifier.error('Please fix the highlighted fields.');

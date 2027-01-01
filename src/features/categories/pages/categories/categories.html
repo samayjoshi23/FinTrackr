@@ -82,6 +82,7 @@
 <!-- Delete confirmation -->
 <app-confirm-prompt
   [(open)]="deletePromptOpen"
+  [(isLoading)]="deleting"
   title="Delete category?"
   [message]="
     'Delete \'' +

@@ -1,7 +1,29 @@
 // Firebase Cloud Messaging service worker.
-// Handles background push notifications when the app is not in the foreground.
+// Handles push notifications when the app is not in the foreground.
 // This file must stay at the root of the served origin (public/).
 // The Firebase config below must match src/environment/environment.ts.
+
+// Opens the page a clicked notification is about. Registered before Firebase loads, because
+// Firebase's own click handler would only focus an open tab and then stop other handlers.
+self.addEventListener('notificationclick', (event) => {
+  event.stopImmediatePropagation();
+  event.notification.close();
+
+  const link = event.notification.data?.FCM_MSG?.data?.deepLink ?? '/user/notifications';
+  let url = new URL(link, self.location.origin);
+  if (url.origin !== self.location.origin) url = new URL('/user/notifications', self.location.origin);
+
+  event.waitUntil(
+    (async () => {
+      const windows = await clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const open = windows.find((c) => new URL(c.url).origin === self.location.origin);
+      if (!open) return clients.openWindow(url.href);
+      // This worker doesn't control the page, so it can't navigate it; FcmService does.
+      open.postMessage({ type: 'fintrackr-open-link', link: url.pathname + url.search });
+      return open.focus();
+    })(),
+  );
+});
 
 importScripts('https://www.gstatic.com/firebasejs/12.0.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/12.0.0/firebase-messaging-compat.js');
@@ -15,40 +37,5 @@ firebase.initializeApp({
   appId: '1:300103064560:web:f0112747f57677f5d99b35',
 });
 
-const messaging = firebase.messaging();
-
-// Customize background notification display.
-messaging.onBackgroundMessage((payload) => {
-  const title = payload.notification?.title ?? 'FinTrackr';
-  const body = payload.notification?.body ?? '';
-  const deepLink = payload.data?.deepLink ?? '/user/notifications';
-
-  self.registration.showNotification(title, {
-    body,
-    icon: '/icons/icon-192x192.png',
-    badge: '/icons/icon-72x72.png',
-    data: { url: deepLink },
-    actions: payload.data?.actions
-      ? JSON.parse(payload.data.actions).map((a) => ({ action: a, title: a }))
-      : [],
-  });
-});
-
-// Open the app (or focus existing tab) when a notification is clicked.
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  const url = event.notification.data?.url ?? '/user/notifications';
-  event.waitUntil(
-    clients
-      .matchAll({ type: 'window', includeUncontrolled: true })
-      .then((windowClients) => {
-        for (const client of windowClients) {
-          if (client.url.includes(self.location.origin) && 'focus' in client) {
-            client.navigate(url);
-            return client.focus();
-          }
-        }
-        return clients.openWindow(url);
-      }),
-  );
-});
+// Firebase shows each push itself. Calling showNotification here too would show it twice.
+firebase.messaging();

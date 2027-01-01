@@ -1,41 +1,67 @@
 /**
- * Denormalized user directory for email-based invite lookups.
+ * Public user profiles, and email lookups for invites.
  *
- * Mirrors `users/{uid}` into `/user-directory/{uid}` with only the fields
- * needed to resolve an email to a uid + display avatar:
+ * onUserProfileWrite — mirrors `users/{uid}` into `/user-directory/{uid}` with only
+ *                      `{ uid, displayName, photoURL, updatedAt }`.
+ * findUserByEmail    — resolves an exact email to a user for the invite flows.
  *
- *   { uid, displayName, photoURL, emailHash, updatedAt }
- *
- * `emailHash` is SHA-256(lowercased email). Rules allow any signed-in user to
- * read `/user-directory`, but the plaintext email never appears there, and the
- * hash is not range-queryable — a lookup requires the exact email to build the
- * matching hash. This preserves the invite flow with zero per-invite callable
- * invocations, replacing the previous `getDocs(collection('users'))` scan.
- *
- * Fires on every write to `/users/{uid}` — signup + occasional profile edits.
- * Well under 1M invocations/mo even at scale; effectively free vs. a callable
- * invoked once per invite attempt.
+ * Emails are resolved through Firebase Auth, never through a profile field: users can
+ * write their own profile, so trusting it would let anyone receive another person's invites.
  */
 
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
+import { onCall, HttpsError } from 'firebase-functions/v2/https';
+import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
-import { createHash } from 'node:crypto';
 
 const DIRECTORY = 'user-directory';
 
-/** SHA-256 hex digest of a lowercased, trimmed email string. */
-function hashEmail(email: string | null | undefined): string | null {
-  const normalized = (email ?? '').trim().toLowerCase();
-  if (!normalized) return null;
-  return createHash('sha256').update(normalized).digest('hex');
+export interface ResolvedUser {
+  uid: string;
+  displayName: string;
+  photoURL: string | null;
 }
 
+/**
+ * The user who owns `email`, or null. Ownership means Auth has verified the address, or an
+ * admin exempted the user (`skipEmailVerification`, which clients can't set).
+ */
+export async function resolveUserByEmail(email: string): Promise<ResolvedUser | null> {
+  let user;
+  try {
+    user = await getAuth().getUserByEmail(email.trim().toLowerCase());
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === 'auth/user-not-found' || code === 'auth/invalid-email') return null;
+    throw e;
+  }
+  if (user.disabled) return null;
+
+  const profile = (await getFirestore().doc(`users/${user.uid}`).get()).data();
+  if (!user.emailVerified && profile?.['skipEmailVerification'] !== true) return null;
+
+  return {
+    uid: user.uid,
+    displayName: String(profile?.['displayName'] || user.displayName || ''),
+    photoURL: (profile?.['photoURL'] as string | undefined) ?? user.photoURL ?? null,
+  };
+}
+
+export const findUserByEmail = onCall(async (request) => {
+  if (!request.auth?.uid) {
+    throw new HttpsError('unauthenticated', 'Sign in required.');
+  }
+  const email = (request.data as { email?: unknown } | null)?.email;
+  if (typeof email !== 'string' || !email.trim()) {
+    throw new HttpsError('invalid-argument', 'email is required.');
+  }
+  return { user: await resolveUserByEmail(email) };
+});
+
 export const onUserProfileWrite = onDocumentWritten('users/{uid}', async (event) => {
-  const db = getFirestore();
   const uid = event.params.uid;
   const after = event.data?.after?.data();
-  const before = event.data?.before?.data();
-  const dirRef = db.collection(DIRECTORY).doc(uid);
+  const dirRef = getFirestore().collection(DIRECTORY).doc(uid);
 
   // Delete: remove the mirror entry.
   if (!after) {
@@ -45,31 +71,20 @@ export const onUserProfileWrite = onDocumentWritten('users/{uid}', async (event)
     return;
   }
 
-  const email = (after['email'] as string | undefined) ?? null;
   const displayName = (after['displayName'] as string | undefined) ?? null;
   const photoURL = (after['photoURL'] as string | undefined) ?? null;
-  const emailHash = hashEmail(email);
 
-  // Skip when none of the mirrored fields changed — avoids redundant writes.
-  if (before) {
-    const prevEmail = (before['email'] as string | undefined) ?? null;
-    if (
-      before['displayName'] === displayName &&
-      before['photoURL'] === photoURL &&
-      hashEmail(prevEmail) === emailHash
-    ) {
-      return;
-    }
+  // Skip when the mirror is already right. Entries from before email lookups moved to
+  // Auth still hold an `emailHash`; those are rewritten to drop it.
+  const current = (await dirRef.get()).data();
+  if (
+    current &&
+    current['displayName'] === displayName &&
+    current['photoURL'] === photoURL &&
+    !('emailHash' in current)
+  ) {
+    return;
   }
 
-  await dirRef.set(
-    {
-      uid,
-      displayName,
-      photoURL,
-      emailHash,
-      updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true },
-  );
+  await dirRef.set({ uid, displayName, photoURL, updatedAt: FieldValue.serverTimestamp() });
 });

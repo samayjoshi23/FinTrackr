@@ -227,11 +227,17 @@ export class AddExpenseModal implements OnChanges {
     const editTarget = this.editExpense();
     try {
       if (editTarget) {
+        // Balances go by the full payer list, so a new payer has to replace it.
+        const payer =
+          this.formModel.paidById === editTarget.paidById
+            ? {}
+            : { paidByIds: [this.formModel.paidById], paidByNames: [paidByName] };
         await this.expensesService.updateExpense(this.group().id, editTarget.id, {
           description: desc,
           amount,
           paidById: this.formModel.paidById,
           paidByName,
+          ...payer,
           splits,
           date: this.formModel.date,
         });
@@ -241,6 +247,7 @@ export class AddExpenseModal implements OnChanges {
           amount,
           paidById: this.formModel.paidById,
           paidByName,
+          ...payer,
           splits,
           date: this.formModel.date,
           updatedAt: new Date(),

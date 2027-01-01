@@ -77,6 +77,7 @@ export class NewCategory {
   }
 
   async onCreate(form: NgForm) {
+    if (this.saving()) return; // a second tap while the first is still saving
     if (form.invalid) {
       form.control.markAllAsTouched();
       this.notifier.error('Please fix the highlighted fields.');
@@ -113,7 +114,7 @@ export class NewCategory {
     try {
       const created = await this.categoriesService.createCategory(payload);
       await this.reportsService.appendCategoryToCurrentMonthReport(created.uid, created.name);
-      this.router.navigateByUrl('/user/categories', { replaceUrl: true });
+      await this.router.navigateByUrl('/user/categories', { replaceUrl: true });
     } catch (err) {
       console.error(err);
       this.notifier.error('Could not create category.');

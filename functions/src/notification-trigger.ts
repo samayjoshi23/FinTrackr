@@ -12,11 +12,14 @@ import {
   DeviceDocument,
   NotificationDocument,
   NotificationPreferences,
+  NotificationType,
   NOTIFICATION_PREF_DEFAULTS,
   NOTIFICATION_TYPE_TO_PREF_KEY,
 } from './types';
 
 const MAX_TOKENS_PER_BATCH = 500;
+/** gRPC status of a `create` whose document is already there. */
+const ALREADY_EXISTS = 6;
 const DEFAULT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const onNotificationCreate = onDocumentCreated(
@@ -33,24 +36,35 @@ export const onNotificationCreate = onDocumentCreated(
     const db = getFirestore();
     const messaging = getMessaging();
 
-    const prefKey = NOTIFICATION_TYPE_TO_PREF_KEY[notification.type];
+    // Group invite replies reuse the ACCOUNT_* types, so the category decides for groups.
+    const prefKey =
+      notification.category === 'group'
+        ? 'groupActivity'
+        : NOTIFICATION_TYPE_TO_PREF_KEY[notification.type];
     if (prefKey) {
       const userSnap = await db.doc(`users/${userId}`).get();
-      const userPrefs = (userSnap.data()?.['notificationPreferences'] ?? NOTIFICATION_PREF_DEFAULTS) as NotificationPreferences;
-      if (userPrefs[prefKey] === false) {
-        return;
-      }
+      const userPrefs: NotificationPreferences = {
+        ...NOTIFICATION_PREF_DEFAULTS,
+        ...userSnap.data()?.['notificationPreferences'],
+      };
+      if (!userPrefs[prefKey]) return;
     }
 
     const devicesSnap = await db.collection(`users/${userId}/devices`).get();
-    const tokens: string[] = devicesSnap.docs
-      .map((d) => (d.data() as DeviceDocument).token)
-      .filter(Boolean);
+    // One push per token: the same browser can be registered under two device ids.
+    const tokens = Array.from(
+      new Set(devicesSnap.docs.map((d) => (d.data() as DeviceDocument).token).filter(Boolean)),
+    );
+    if (tokens.length === 0) return;
 
-    if (tokens.length === 0) {
-      await snap.ref.update({ isPushSent: false });
-      return;
-    }
+    // Triggers can run more than once for one event: only the run that claims it sends.
+    const claimed = await db.runTransaction(async (tx) => {
+      const current = await tx.get(snap.ref);
+      if (!current.exists || current.data()?.['isPushSent']) return false;
+      tx.update(snap.ref, { isPushSent: true });
+      return true;
+    });
+    if (!claimed) return;
 
     const deepLink = notification.actionData?.deepLink ?? '/user/notifications';
     const actions = notification.actionData?.actions ?? [];
@@ -75,7 +89,7 @@ export const onNotificationCreate = onDocumentCreated(
         : {}),
     };
 
-    let allSucceeded = true;
+    let delivered = 0;
 
     for (let i = 0; i < tokens.length; i += MAX_TOKENS_PER_BATCH) {
       const batch = tokens.slice(i, i + MAX_TOKENS_PER_BATCH);
@@ -87,6 +101,12 @@ export const onNotificationCreate = onDocumentCreated(
         },
         data: fcmData,
         webpush: {
+          // The browser shows this itself; firebase-messaging-sw.js only handles the click.
+          notification: {
+            icon: '/icons/icon-192x192.png',
+            badge: '/icons/icon-72x72.png',
+            tag: notificationId,
+          },
           fcmOptions: { link: deepLink },
         },
         android: {
@@ -96,6 +116,7 @@ export const onNotificationCreate = onDocumentCreated(
 
       try {
         const result = await messaging.sendEachForMulticast(message);
+        delivered += result.responses.filter((r) => r.success).length;
 
         const staleTokenIds: string[] = [];
         result.responses.forEach((resp, idx) => {
@@ -114,29 +135,33 @@ export const onNotificationCreate = onDocumentCreated(
           );
           await Promise.all(deviceDocs.map((d) => d.ref.delete()));
         }
-      } catch {
-        allSucceeded = false;
+      } catch (e) {
+        console.error('push failed', e);
       }
     }
 
-    await snap.ref.update({ isPushSent: allSucceeded });
+    if (delivered === 0) await snap.ref.update({ isPushSent: false });
   },
 );
 
 /**
  * Create a notification under `users/{userId}/notifications`.
  * Sets 7-day expiry unless `expiresAt` is passed.
+ *
+ * Pass `id` when the same event can be reported twice (a retried trigger, a repeated call):
+ * the second notification is then dropped.
  */
 export async function createNotification(
   userId: string,
   data: Omit<NotificationDocument, 'createdAt' | 'readAt' | 'isPushSent' | 'status' | 'expiresAt'> &
     Partial<Pick<NotificationDocument, 'expiresAt'>>,
+  id?: string,
 ): Promise<void> {
-  const db = getFirestore();
-  const ref = db.collection(`users/${userId}/notifications`).doc();
+  const notifications = getFirestore().collection(`users/${userId}/notifications`);
+  const ref = id ? notifications.doc(id) : notifications.doc();
   const expiresAt = data.expiresAt ?? Timestamp.fromMillis(Date.now() + DEFAULT_EXPIRY_MS);
 
-  await ref.set({
+  const notification = {
     type: data.type,
     title: data.title,
     body: data.body,
@@ -155,5 +180,32 @@ export async function createNotification(
     source: data.source ?? 'system',
     category: data.category ?? null,
     subtitle: data.subtitle ?? null,
-  });
+  };
+  try {
+    await ref.create(notification);
+  } catch (e) {
+    if ((e as { code?: unknown }).code !== ALREADY_EXISTS) throw e;
+  }
+}
+
+/**
+ * Takes the Accept/Decline buttons off a user's invites to one account or group, once they are
+ * answered, withdrawn or replaced by a newer invite (`exceptId`).
+ */
+export async function closeInvites(
+  userId: string,
+  type: Extract<NotificationType, 'ACCOUNT_INVITE' | 'GROUP_INVITE'>,
+  entityId: string,
+  exceptId?: string,
+): Promise<void> {
+  const open = await getFirestore()
+    .collection(`users/${userId}/notifications`)
+    .where('type', '==', type)
+    .where('entityId', '==', entityId)
+    .get();
+  await Promise.all(
+    open.docs
+      .filter((d) => d.id !== exceptId && d.data()['status'] !== 'ACTION_TAKEN')
+      .map((d) => d.ref.update({ status: 'ACTION_TAKEN' })),
+  );
 }

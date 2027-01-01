@@ -35,6 +35,7 @@ export class EditCategory {
 
   categoryId = '';
   categoryName = '';
+  private savedName = '';
   description = '';
   selectedIcon = 'tags';
   loading = signal(true);
@@ -73,6 +74,7 @@ export class EditCategory {
 
   private applyCategory(c: Category) {
     this.categoryName = c.name ?? '';
+    this.savedName = this.categoryName;
     this.description = c.description ?? '';
     const icon = (c.icon || 'tags').trim() || 'tags';
     this.selectedIcon = icon;
@@ -106,6 +108,7 @@ export class EditCategory {
   }
 
   async onSave(form: NgForm) {
+    if (this.saving()) return; // a second tap while the first is still saving
     if (form.invalid) {
       form.control.markAllAsTouched();
       this.notifier.error('Please fix the highlighted fields.');
@@ -127,6 +130,12 @@ export class EditCategory {
       return;
     }
 
+    const renamed = name !== this.savedName;
+    if (renamed && !this.categoriesService.canRenameNow()) {
+      this.notifier.error('Connect to the internet and let changes sync to rename a category.');
+      return;
+    }
+
     this.saving.set(true);
     try {
       await this.categoriesService.updateCategory(this.categoryId, {
@@ -134,8 +143,12 @@ export class EditCategory {
         description: (this.description?.trim() ?? '').slice(0, FORM_LIMITS.descriptionMax),
         icon: this.selectedIcon || 'tags',
       });
-      await this.reportsService.patchCategoryNameInCurrentMonthReport(this.categoryId, name);
-      this.router.navigateByUrl('/user/categories', { replaceUrl: true });
+      if (renamed) {
+        await this.reportsService
+          .rebuildCurrentMonthReport()
+          .catch((e) => console.warn('Report rebuild after category rename failed', e));
+      }
+      await this.router.navigateByUrl('/user/categories', { replaceUrl: true });
     } catch (err) {
       console.error(err);
       this.notifier.error('Could not update category.');

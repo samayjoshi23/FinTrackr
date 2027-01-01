@@ -88,6 +88,7 @@ export class EditRecurring {
   }
 
   async onSave(form: NgForm) {
+    if (this.saving()) return; // a second tap while the first is still saving
     if (form.invalid) {
       form.control.markAllAsTouched();
       this.notifier.error('Please fix the highlighted fields.');
@@ -106,13 +107,14 @@ export class EditRecurring {
       return;
     }
 
+    // Empty until the first payment is recorded.
     const last = parseIsoLocal(this.lastPaymentIso.trim());
     const next = parseIsoLocal(this.nextPaymentIso.trim());
-    if (!last || !next) {
-      this.notifier.error('Select both last and next payment dates.');
+    if (!next) {
+      this.notifier.error('Select a next payment date.');
       return;
     }
-    if (next.getTime() < last.getTime()) {
+    if (last && next.getTime() < last.getTime()) {
       this.notifier.error('Next payment must be on or after the last payment date.');
       return;
     }
@@ -127,7 +129,7 @@ export class EditRecurring {
         nextPaymentDate: next,
       });
       this.notifier.success('Schedule updated.');
-      void this.router.navigateByUrl(`/user/recurring/view/${this.recurringId}`, {
+      await this.router.navigateByUrl(`/user/recurring/view/${this.recurringId}`, {
         replaceUrl: true,
       });
     } catch (err) {

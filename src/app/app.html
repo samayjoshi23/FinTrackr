@@ -24,7 +24,11 @@
   </div>
 }
 
-<div class="w-full flex justify-center h-dvh w-full items-center">
+<div
+  class="w-full flex justify-center h-dvh w-full items-center"
+  [attr.inert]="biometricLock.locked() ? '' : null"
+  [class.invisible]="biometricLock.locked()"
+>
   <div class="max-w-150 w-full h-full">
     <router-outlet />
     <app-notifier />
@@ -62,6 +66,14 @@
           <ico name="fingerprint" size="sm"></ico>
           <span>Unlock with Biometric</span>
         }
+      </button>
+      <button
+        type="button"
+        class="bg-transparent! text-sm text-secondary underline disabled:opacity-60"
+        [disabled]="signingOut()"
+        (click)="signOutFromLock()"
+      >
+        Sign out instead
       </button>
     </div>
   </div>

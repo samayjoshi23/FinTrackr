@@ -192,7 +192,7 @@ export class Budgets {
     // is filtered out here — it's the allocation pool, not an expense category.
     for (const cat of this.categories()) {
       const name = (cat.name ?? 'Category').trim();
-      if (this.isIncomeCategory(name)) continue;
+      if (this.isIncomeCategory(name) || this.isOtherName(name)) continue; // "Other" is added below
       const limit = Number(plan.categoryBudgets[cat.uid] ?? 0);
       const spent = spendByName.get(name.toLowerCase()) ?? 0;
       if (limit > 0) {
@@ -208,6 +208,11 @@ export class Budgets {
       cards.push(this.toCard('Other', '', 'other', otherSpent, otherLimit, true));
     }
     return this.sortCards(cards);
+  }
+
+  /** A category named "Other" is the same thing as the derived leftover card. */
+  private isOtherName(name: string): boolean {
+    return name.trim().toLowerCase() === 'other';
   }
 
   /** True when a category name should be treated as the "income" bucket (case-insensitive). */
@@ -250,7 +255,7 @@ export class Budgets {
       // Skip categories that neither had a budget nor any spend this month.
       if (!isOther && limit <= 0 && entry.amount <= 0) continue;
       // Never show the Income bucket as a budget card — it isn't an expense category.
-      if (!isOther && this.isIncomeCategory(entry.name)) continue;
+      if (!isOther && (this.isIncomeCategory(entry.name) || this.isOtherName(entry.name))) continue;
       const categoryId = isOther ? '' : key.replace(/^cat_/, '');
       const icon = isOther ? 'other' : (catByName.get(entry.name.trim().toLowerCase())?.icon ?? 'tags');
       cards.push(this.toCard(entry.name, categoryId, icon, entry.amount, limit, isOther));
@@ -470,7 +475,7 @@ export class Budgets {
       return;
     }
     const card = this.deletingCard();
-    if (!card) return;
+    if (!card || this.deleting()) return;
 
     this.deleting.set(true);
     try {
@@ -505,6 +510,7 @@ export class Budgets {
       this.notifier.error('Could not update budget.');
     } finally {
       this.deleting.set(false);
+      this.deletePromptOpen.set(false);
       this.deletingCard.set(null);
     }
   }

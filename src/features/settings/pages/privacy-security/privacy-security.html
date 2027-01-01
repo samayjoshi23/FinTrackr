@@ -23,7 +23,7 @@
             class="theme-switch__checkbox"
             id="privacy-biometric"
             [checked]="prefs().biometricLock"
-            (change)="onBiometricChange($any($event.target).checked)"
+            (change)="onBiometricChange($any($event.target))"
           />
           <span class="theme-switch__track">
             <span class="theme-switch__thumb"></span>

@@ -1,10 +1,13 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
+import { Auth } from '@angular/fire/auth';
+import { NotifierService } from '../../../../shared/components/notifier/notifier.service';
 import { Icon } from '../../../../shared/components/icon/icon';
 import { ConfirmPrompt } from '../../../../shared/components/confirm-prompt/confirm-prompt';
 import { Modal } from '../../../../shared/components/modal/modal';
 import { AccountDeletionService } from '../../../../services/account-deletion.service';
+import { BiometricLockService } from '../../../../core/services/biometric-lock.service';
 import { PrivacyPreferencesService } from '../../../../core/services/privacy-preferences.service';
 
 export interface PrivacyPreferences {
@@ -39,9 +42,16 @@ function loadPrivacy(): PrivacyPreferences {
 export class PrivacySecurity {
   private readonly router = inject(Router);
   private readonly deletionService = inject(AccountDeletionService);
+  private readonly auth = inject(Auth);
+  private readonly notifier = inject(NotifierService);
+  private readonly biometricLock = inject(BiometricLockService);
   private readonly privacyPrefs = inject(PrivacyPreferencesService);
 
-  readonly prefs = signal<PrivacyPreferences>(loadPrivacy());
+  readonly prefs = signal<PrivacyPreferences>({
+    ...loadPrivacy(),
+    biometricLock: this.biometricLock.isBiometricEnabled(),
+  });
+  readonly savingBiometric = signal(false);
 
   readonly lastLoginLabel = this.formatLastLogin();
   readonly deviceLabel = this.detectDevice();
@@ -63,9 +73,32 @@ export class PrivacySecurity {
     }
   }
 
-  onBiometricChange(checked: boolean) {
-    this.prefs.update((p) => ({ ...p, biometricLock: checked }));
-    this.persist();
+  async onBiometricChange(toggle: HTMLInputElement): Promise<void> {
+    const wanted = toggle.checked;
+    // The switch follows the real state, which only changes once the device has confirmed.
+    toggle.checked = this.prefs().biometricLock;
+    if (this.savingBiometric()) return;
+    this.savingBiometric.set(true);
+    try {
+      if (wanted) {
+        if (!(await this.biometricLock.isAvailable())) {
+          this.notifier.error("This device doesn't offer fingerprint or face unlock here.");
+          return;
+        }
+        const user = this.auth.currentUser;
+        if (!(await this.biometricLock.enroll(user?.email ?? user?.displayName ?? 'FinTrackr'))) {
+          this.notifier.error('Biometric lock was not turned on. Try again.');
+          return;
+        }
+      } else {
+        this.biometricLock.forget();
+      }
+      this.prefs.update((p) => ({ ...p, biometricLock: wanted }));
+      this.persist();
+      toggle.checked = wanted;
+    } finally {
+      this.savingBiometric.set(false);
+    }
   }
 
   onHideBalancesChange(checked: boolean) {

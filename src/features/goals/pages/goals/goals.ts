@@ -58,7 +58,7 @@ export class Goals {
       return;
     }
     const goal = this.deletingGoal();
-    if (!goal) return;
+    if (!goal || this.deleting()) return;
 
     this.deleting.set(true);
     try {
@@ -70,6 +70,7 @@ export class Goals {
       this.notifier.error('Could not delete goal.');
     } finally {
       this.deleting.set(false);
+      this.deletePromptOpen.set(false);
       this.deletingGoal.set(null);
     }
   }

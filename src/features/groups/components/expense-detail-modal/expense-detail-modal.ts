@@ -23,13 +23,16 @@ export class ExpenseDetailModal {
   allExpenses = input<GroupExpense[]>([]);
   settlements = input<GroupSettlement[]>([]);
   currentUserId = input.required<string>();
+  groupCreatorId = input<string>();
 
   editRequested = output<GroupExpense>();
   deleteRequested = output<GroupExpense>();
 
-  readonly isPayer = computed(() => {
+  /** Same as the security rules: whoever added the expense, or the group's creator. */
+  readonly canModify = computed(() => {
     const e = this.expense();
-    return e ? e.paidById === this.currentUserId() : false;
+    const uid = this.currentUserId();
+    return !!e && !!uid && (e.createdBy === uid || this.groupCreatorId() === uid);
   });
 
   readonly memberStatuses = computed<MemberSplitStatus[]>(() => {

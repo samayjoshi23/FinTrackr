@@ -61,7 +61,8 @@ export class EditGoal {
       }
       this.goalName = goal.name ?? '';
       this.targetAmount = goal.target ?? '';
-      this.dueDate = goal.dueDate ?? '';
+      // Goals cached by earlier versions may hold a full timestamp; the form needs the day.
+      this.dueDate = String(goal.dueDate ?? '').slice(0, 10);
       this.currentAmount = goal.currentAmount ?? 0;
     } catch (err) {
       console.error(err);
@@ -91,6 +92,7 @@ export class EditGoal {
   }
 
   async onSave(form: NgForm) {
+    if (this.saving()) return; // a second tap while the first is still saving
     if (form.invalid) {
       form.control.markAllAsTouched();
       this.notifier.error('Please fix the highlighted fields.');
@@ -136,7 +138,7 @@ export class EditGoal {
         dueDate: this.dueDate.trim(),
         currentAmount: current,
       });
-      this.router.navigateByUrl('/user/goals', { replaceUrl: true });
+      await this.router.navigateByUrl('/user/goals', { replaceUrl: true });
     } catch (e) {
       console.error(e);
       this.notifier.error('Could not update goal.');

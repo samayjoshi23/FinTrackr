@@ -61,7 +61,7 @@ export class Categories {
       return;
     }
     const cat = this.deletingCategory();
-    if (!cat) return;
+    if (!cat || this.deleting()) return;
 
     this.deleting.set(true);
     try {
@@ -76,6 +76,7 @@ export class Categories {
       this.notifier.error('Could not delete category.');
     } finally {
       this.deleting.set(false);
+      this.deletePromptOpen.set(false);
       this.deletingCategory.set(null);
     }
   }

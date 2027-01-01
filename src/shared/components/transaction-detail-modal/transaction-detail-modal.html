@@ -9,7 +9,7 @@
     @if (editMode()) {
       <!-- Edit mode: amount input only -->
       <div class="flex flex-col gap-5">
-        <p class="text-sm text-secondary leading-relaxed">
+        <p class="text-sm text-secondary leading-relaxed wrap-anywhere">
           Editing amount for
           <span class="font-medium text-[var(--color-text)]">{{
             tx.description || 'this transaction'
@@ -62,7 +62,9 @@
         <!-- Description row with edit & delete actions -->
         <div class="flex items-start justify-between gap-3 min-h-[1.5rem]">
           @if (tx.description.trim()) {
-            <p class="font-semibold leading-relaxed text-[var(--color-text)]">
+            <p
+              class="min-w-0 wrap-anywhere font-semibold leading-relaxed text-[var(--color-text)]"
+            >
               {{ tx.description }}
             </p>
           } @else {

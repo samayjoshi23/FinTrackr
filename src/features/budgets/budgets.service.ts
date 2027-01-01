@@ -29,6 +29,12 @@ const BUDGETS_COLLECTION = 'budgets';
 const BUDGET_PLANS_COLLECTION = 'budgetPlans';
 const BUDGET_PLANS_STORE = 'budgetPlans';
 
+/**
+ * Replaces each patched field whole. `merge: true` would merge inside `categoryBudgets`,
+ * so a removed category limit would stay on the server.
+ */
+const replaceFields = (patch: object) => ({ mergeFields: [...Object.keys(patch), 'updatedAt'] });
+
 @Injectable({ providedIn: 'root' })
 export class BudgetsService {
   private readonly firestore = inject(Firestore);
@@ -221,7 +227,7 @@ export class BudgetsService {
         accountId,
         async () => {
           const ref = doc(this.firestore, BUDGET_PLANS_COLLECTION, accountId);
-          await setDoc(ref, { ...patch, updatedAt: serverTimestamp() }, { merge: true });
+          await setDoc(ref, { ...patch, updatedAt: serverTimestamp() }, replaceFields(patch));
         },
         patch,
         existing as unknown as Record<string, unknown>,
@@ -292,7 +298,7 @@ export class BudgetsService {
   /** Sync-queue handler: applies a queued offline plan update to Firestore. */
   async applyPendingBudgetPlanUpdate(docId: string, patch: Record<string, unknown>): Promise<void> {
     const ref = doc(this.firestore, BUDGET_PLANS_COLLECTION, docId);
-    await setDoc(ref, { ...patch, updatedAt: serverTimestamp() }, { merge: true });
+    await setDoc(ref, { ...patch, updatedAt: serverTimestamp() }, replaceFields(patch));
   }
 
   private async fetchBudgetPlanDirect(accountId: string, uid: string): Promise<BudgetPlan | null> {

@@ -113,6 +113,13 @@
   </head>
   <body class="theme-light">
     <script>
+      // Chrome can offer installing before the app has started: keep it for InstallPromptService.
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.installPromptEvent = e;
+      });
+    </script>
+    <script>
       (function () {
         var k = 'fintrackr-theme';
         var v = (typeof localStorage !== 'undefined' && localStorage.getItem(k)) || 'light';

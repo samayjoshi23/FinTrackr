@@ -148,14 +148,24 @@ export class ReportsService {
   }
 
   /**
-   * O(1) alternative to {@link updateReportForTransaction}: applies only the
-   * monetary delta of one transaction mutation to the cached month report instead
-   * of re-reading and re-aggregating every transaction. Falls back to the full
-   * rebuild when the month's report is not in cache. An update that moves a
-   * transaction across months decomposes into a removal from the old month and an
-   * addition to the new one.
+   * Refresh the month report(s) affected by one transaction change. The month is summed again
+   * from the local transactions, which are kept live, so a report that was already wrong
+   * (or changed by another member) corrects itself. Only when that month's history isn't
+   * loaded, e.g. offline, is the change applied on top of the cached totals instead.
+   * Changes run one at a time so an older result can't overwrite a newer one.
    */
-  async applyTransactionDelta(delta: ReportTxDelta): Promise<void> {
+  applyTransactionDelta(delta: ReportTxDelta): Promise<void> {
+    return this.inTurn(() => this.applyTransactionDeltaNow(delta));
+  }
+
+  private reportWork: Promise<unknown> = Promise.resolve();
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.reportWork.then(work);
+    this.reportWork = run.catch(() => undefined);
+    return run;
+  }
+
+  private async applyTransactionDeltaNow(delta: ReportTxDelta): Promise<void> {
     const accountId = await this.resolveAccountKey();
     if (!accountId) return;
 
@@ -177,7 +187,14 @@ export class ReportsService {
     }
 
     for (const [month, contributions] of byMonth) {
-      await this.patchMonthReportByDelta(accountId, month, contributions);
+      if (!(await this.createOrUpdateMonthlyReport(month))) {
+        await this.patchMonthReportByDelta(accountId, month, contributions);
+      }
+      // Keep the dashboard current when we just changed the current month.
+      if (month === this.currentMonthKey()) {
+        const refreshed = await this.findReportForMonthInCacheOnly(accountId, month);
+        if (refreshed) this.dashboardMonthReport.set(refreshed);
+      }
     }
   }
 
@@ -188,13 +205,7 @@ export class ReportsService {
     contributions: Array<{ tx: TransactionRecord; sign: 1 | -1 }>,
   ): Promise<void> {
     const report = await this.findReportForMonthInCacheOnly(accountId, month);
-    if (!report) {
-      // No cached report to patch — the full rebuild is the authoritative fallback.
-      await this.createOrUpdateMonthlyReport(month).catch((e) =>
-        console.warn(`Monthly report rebuild failed for ${month}`, e),
-      );
-      return;
-    }
+    if (!report) return; // nothing to patch; the next online rebuild creates it
 
     // Both are cache-first (and categories/accounts are session-memoized) — cheap.
     const [plan, categories] = await Promise.all([
@@ -204,7 +215,12 @@ export class ReportsService {
     const byLowerName = this.categoriesByLowerName(categories);
     // Freeze rule: a past-dated transaction edit must not restamp the month's budget
     // limits from today's plan — use the snapshot's own frozen limits for past months.
-    const { budgetByCategory, monthlyBudget } = this.resolveBudgetSource(month, report, plan);
+    const { budgetByCategory, monthlyBudget } = this.resolveBudgetSource(
+      month,
+      report,
+      plan,
+      categories,
+    );
     const otherKey = monthlyReportCategoryKey('other');
 
     let totalIncome = Number(report.totalIncome ?? 0);
@@ -279,12 +295,6 @@ export class ReportsService {
       categoryBreakdown: breakdown,
       updatedAt: new Date(),
     });
-
-    // Keep the dashboard signal current when we just patched the current month.
-    if (month === this.toMonthKey(date().toDate())) {
-      const refreshed = await this.findReportForMonthInCacheOnly(accountId, month);
-      if (refreshed) this.dashboardMonthReport.set(refreshed);
-    }
   }
 
   /**
@@ -315,19 +325,26 @@ export class ReportsService {
     // dashboard until the next mutation. Pull the current doc, mirror it into IDB, and
     // fall back to cache only on network failure.
     try {
-      const snap = await getDocs(
-        query(
-          collection(this.firestore, COLLECTION),
-          where('accountId', '==', accountId),
-          where('month', '==', month),
-        ),
+      // `readThrough` keeps the local row when a change is still on its way to the server.
+      const row = await this.offlineCrud.readThrough<MonthlyReport>(
+        STORE,
+        async () => {
+          const snap = await getDocs(
+            query(
+              collection(this.firestore, COLLECTION),
+              where('accountId', '==', accountId),
+              where('month', '==', month),
+            ),
+          );
+          if (snap.empty) return null;
+          const d = snap.docs[0];
+          return this.mapReport(d.id, d.data() as Record<string, unknown>);
+        },
+        () => this.findReportForMonthInCacheOnly(accountId, month),
       );
-      if (!snap.empty) {
-        const d = snap.docs[0];
-        const mapped = this.mapReport(d.id, d.data() as Record<string, unknown>);
-        await this.cache.put(STORE, mapped);
-        this.dashboardMonthReport.set(mapped);
-        return mapped;
+      if (row) {
+        this.dashboardMonthReport.set(row);
+        return row;
       }
       // Doc missing on the server → build it once from the current data (this seeds
       // the report so other devices see the same view on their next network-first read).
@@ -352,8 +369,7 @@ export class ReportsService {
    * Call after budget changes or when a new category should appear in `categoryBreakdown`.
    */
   async rebuildCurrentMonthReport(): Promise<void> {
-    const month = this.toMonthKey(date().toDate());
-    await this.createOrUpdateMonthlyReport(month);
+    await this.inTurn(() => this.createOrUpdateMonthlyReport(this.currentMonthKey()));
   }
 
   /** Month key ('YYYY-MM') the transaction's event date falls in. */
@@ -372,7 +388,7 @@ export class ReportsService {
    */
   async rebuildReportsForMonths(months: Iterable<string>): Promise<void> {
     for (const month of new Set(months)) {
-      await this.createOrUpdateMonthlyReport(month).catch(() => {
+      await this.inTurn(() => this.createOrUpdateMonthlyReport(month)).catch(() => {
         /* non-fatal — reports are derived data and self-heal on next rebuild */
       });
     }
@@ -436,7 +452,11 @@ export class ReportsService {
 
   private toBudgetHistoryMonth(r: MonthlyReport): BudgetHistoryMonth {
     const totalBudget = this.frozenMonthlyBudget(r);
-    const cards: BudgetTrackingCard[] = Object.values(r.categoryBreakdown ?? {})
+    const otherKey = monthlyReportCategoryKey('other');
+    const cards: BudgetTrackingCard[] = Object.entries(r.categoryBreakdown ?? {})
+      // Older snapshots also stored an empty second "Other" row.
+      .filter(([key, e]) => key === otherKey || e.name.trim().toLowerCase() !== 'other')
+      .map(([, e]) => e)
       .map((e) => ({
         category: e.name,
         icon: 'tags',
@@ -597,10 +617,11 @@ export class ReportsService {
    * i. Read existing row from IndexedDB.
    * ii. Build full payload (todo.txt monthly schema).
    * iii. If a row exists → update (preserve createdAt / recurrings / isFinalized); else create.
+   * Returns `false` when the month's transactions aren't loaded, so nothing was changed.
    */
-  private async createOrUpdateMonthlyReport(monthKey: string): Promise<void> {
+  private async createOrUpdateMonthlyReport(monthKey: string): Promise<boolean> {
     const accountId = await this.resolveAccountKey();
-    if (!accountId) return;
+    if (!accountId) return false;
     // A full rebuild sums every transaction of the month, so that month must be fully
     // loaded. Start one month early to include rows created ahead of their date.
     const [y, m] = monthKey.split('-').map(Number);
@@ -609,7 +630,7 @@ export class ReportsService {
       console.warn(
         `Skipping ${monthKey} report rebuild: transaction history not loaded (offline?)`,
       );
-      return;
+      return false;
     }
     const existing = await this.findReportForMonth(accountId, monthKey);
 
@@ -650,6 +671,7 @@ export class ReportsService {
     } else {
       await this.createReport(report as MonthlyReportCreateInput);
     }
+    return true;
   }
 
   private buildMonthlyReportPayload(
@@ -669,7 +691,12 @@ export class ReportsService {
 
     // Freeze rule: past months keep the budget limits stamped when they were live;
     // current/future months derive from the recurring plan (so plan edits flow through).
-    const { budgetByCategory, monthlyBudget } = this.resolveBudgetSource(monthKey, existing, plan);
+    const { budgetByCategory, monthlyBudget } = this.resolveBudgetSource(
+      monthKey,
+      existing,
+      plan,
+      categories,
+    );
     const totalBudgetUsed =
       monthlyBudget > 0 ? Math.round((totalExpense / monthlyBudget) * 100) : 0;
 
@@ -701,6 +728,7 @@ export class ReportsService {
     monthKey: string,
     existing: MonthlyReport | null,
     plan: BudgetPlan | null,
+    categories: Category[],
   ): { budgetByCategory: Map<string, number>; monthlyBudget: number } {
     if (monthKey < this.currentMonthKey() && existing) {
       return {
@@ -709,7 +737,7 @@ export class ReportsService {
       };
     }
     return {
-      budgetByCategory: this.planCategoryBudgets(plan),
+      budgetByCategory: this.planCategoryBudgets(plan, categories),
       monthlyBudget: plan?.monthlyBudget ?? 0,
     };
   }
@@ -740,12 +768,18 @@ export class ReportsService {
   }
 
   /** Plan's per-category limits as a categoryId → limit map (empty when no plan). */
-  private planCategoryBudgets(plan: BudgetPlan | null): Map<string, number> {
+  private planCategoryBudgets(
+    plan: BudgetPlan | null,
+    categories: Category[],
+  ): Map<string, number> {
     const map = new Map<string, number>();
     if (!plan) return map;
+    const nameById = new Map(categories.map((c) => [c.uid, c.name.trim().toLowerCase()]));
     for (const [id, limit] of Object.entries(plan.categoryBudgets)) {
       const n = Number(limit ?? 0);
-      if (id && n > 0) map.set(id, n);
+      const name = nameById.get(id);
+      if (!name || name === 'income' || name === 'other') continue;
+      if (n > 0) map.set(id, n);
     }
     return map;
   }
@@ -832,6 +866,8 @@ export class ReportsService {
   ): Record<string, CategoryBreakdownEntry> {
     const byId = new Map<string, Category>();
     for (const c of categories) byId.set(c.uid, c);
+    // A category named "Other" is the derived bucket below, never a row of its own.
+    const isOtherName = (id: string) => byId.get(id)?.name.trim().toLowerCase() === 'other';
 
     const ids = new Set<string>();
     expenseByCategory.forEach((_, k) => ids.add(k));
@@ -843,7 +879,7 @@ export class ReportsService {
     let budgetedSpendTotal = 0;
 
     for (const id of ids) {
-      if (id === 'other') continue; // handled below as the derived bucket
+      if (id === 'other' || isOtherName(id)) continue; // handled below as the derived bucket
       const exp = expenseByCategory.get(id);
       const amount = exp?.amount ?? 0;
       const budget = budgetByCategory.has(id) ? budgetByCategory.get(id)! : null;
@@ -1150,10 +1186,8 @@ export class ReportsService {
     const cards: BudgetTrackingCard[] = [];
     let budgetedLimitTotal = 0;
     let budgetedSpendTotal = 0;
-    for (const [categoryId, rawLimit] of Object.entries(plan.categoryBudgets)) {
-      const budget = Number(rawLimit ?? 0);
-      if (!(budget > 0)) continue;
-      const name = catById.get(categoryId)?.name ?? 'Category';
+    for (const [categoryId, budget] of this.planCategoryBudgets(plan, categories)) {
+      const name = catById.get(categoryId)!.name;
       const amount = spentMap.get(name.trim().toLowerCase()) ?? 0;
       budgetedLimitTotal += budget;
       budgetedSpendTotal += amount;
@@ -1290,6 +1324,7 @@ export class ReportsService {
       totalExpense: Number(data['totalExpense'] ?? 0),
       savings: Number(data['savings'] ?? 0),
       totalBudgetUsed: Number(data['totalBudgetUsed'] ?? 0),
+      ...(data['totalBudget'] != null ? { totalBudget: Number(data['totalBudget']) } : {}),
       categoryBreakdown: this.normalizeCategoryBreakdown(
         data['categoryBreakdown'] as Record<string, unknown> | undefined,
       ),

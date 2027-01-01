@@ -55,6 +55,8 @@ export class AddRecurringTransaction {
   /** The date picker's value: a 'YYYY-MM-DD' string (converted to a Date before saving). */
   nextPaymentDate = signal<string | null>(null);
   isAutoPay = signal(false);
+  /** Also post a transaction dated today. Off: nothing is charged until the next payment date. */
+  recordToday = signal(false);
   saving = signal(false);
 
   async ngOnInit() {
@@ -99,6 +101,7 @@ export class AddRecurringTransaction {
   }
 
   async onSubmit(form: NgForm) {
+    if (this.saving()) return; // a second tap while the first is still saving
     if (form.invalid) {
       form.control.markAllAsTouched();
       this.notifier.error('Please fix the highlighted fields.');
@@ -160,58 +163,55 @@ export class AddRecurringTransaction {
         recurringFrequency: this.recurringFrequency(),
         isAutoPay: this.isAutoPay(),
         isActive: true,
-        lastPaymentDate: new Date(),
+        lastPaymentDate: this.recordToday() ? new Date() : null,
         nextPaymentDate: nextPay,
       };
 
       const recurringResponse = await this.transactionsService.createRecurringTransaction(
         recurringPayload,
       );
-      const recurringId = recurringResponse.uid;
+      if (this.recordToday()) {
+        const recurringId = recurringResponse.uid;
 
-      const linkedObject: LinkedObject = {
-        type: 'recurring',
-        id: recurringId,
-        recordId: recurringId,
-      };
+        const linkedObject: LinkedObject = {
+          type: 'recurring',
+          id: recurringId,
+          recordId: recurringId,
+        };
 
-      const paidBy = this.paidByForAccount(account);
-      const transactionPayload: TransactionCreateInput = {
-        accountId: account.uid ?? '',
-        amount: rawAmount,
-        description: this.description().trim(),
-        category: this.category(),
-        ...(paidBy ? { paidBy } : {}),
-        icon: this.icon(),
-        type: this.type(),
-        source: this.source(),
-        date: date().format('YYYY-MM-DD'),
-        linkedObject,
-      };
+        const paidBy = this.paidByForAccount(account);
+        const transactionPayload: TransactionCreateInput = {
+          accountId: account.uid ?? '',
+          amount: rawAmount,
+          description: this.description().trim(),
+          category: this.category(),
+          ...(paidBy ? { paidBy } : {}),
+          icon: this.icon(),
+          type: this.type(),
+          source: this.source(),
+          date: date().format('YYYY-MM-DD'),
+          linkedObject,
+        };
 
-      const transactionResponse = await this.transactionsService.createTransaction(
-        transactionPayload,
-      );
+        const transactionResponse = await this.transactionsService.createTransaction(
+          transactionPayload,
+        );
 
-      void this.transactionsService
-        .updateRecurringTransaction(recurringId, { transactionId: transactionResponse.uid })
-        .catch((e) => console.error(e));
+        void this.transactionsService
+          .updateRecurringTransaction(recurringId, { transactionId: transactionResponse.uid })
+          .catch((e) => console.error(e));
 
-      const delta = transactionPayload.type === 'income' ? rawAmount : -rawAmount;
-      const updatedBalance = (Number(account.balance) || 0) + delta;
-      const updatedAccount: Account = { ...account, balance: updatedBalance };
-      await this.accountsService.writeAccountToCache(updatedAccount);
-
-      void this.reportsService
-        .applyTransactionDelta({ kind: 'create', tx: transactionResponse })
-        .catch((e) => console.error(e));
-      void this.accountsService
-        .adjustBalanceForTransaction(
-          account.id || account.uid,
-          rawAmount,
-          transactionPayload.type === 'income' ? 'income' : 'expense',
-        )
-        .catch((e) => console.error(e));
+        void this.reportsService
+          .applyTransactionDelta({ kind: 'create', tx: transactionResponse })
+          .catch((e) => console.error(e));
+        void this.accountsService
+          .adjustBalanceForTransaction(
+            account.id || account.uid,
+            rawAmount,
+            transactionPayload.type === 'income' ? 'income' : 'expense',
+          )
+          .catch((e) => console.error(e));
+      }
 
       await this.router.navigateByUrl('/user/recurring', { replaceUrl: true });
     } catch (e) {

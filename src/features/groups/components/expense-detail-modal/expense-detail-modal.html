@@ -10,7 +10,7 @@
         >
           <ico name="money-split" size="lg" class="text-secondary"></ico>
         </div>
-        <p class="text-base font-semibold title-font text-center">{{ e.description }}</p>
+        <p class="text-base font-semibold title-font text-center wrap-anywhere">{{ e.description }}</p>
         <p class="text-2xl font-bold title-font">
           {{ formatCurrency(e.amount, e.currency) }}
         </p>
@@ -103,7 +103,7 @@
 
       <!-- Actions -->
       <div class="flex gap-3">
-        @if (isPayer()) {
+        @if (canModify()) {
           <button
             type="button"
             class="flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl text-sm font-medium button-red"

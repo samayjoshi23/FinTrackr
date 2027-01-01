@@ -295,13 +295,14 @@ export class CreateAccount {
               this.notifier.error('Enter account name and balance.');
               return;
             }
-            const nameErr = await this.checkNameUniqueness(n);
-            if (nameErr) {
-              this.notifier.error(nameErr);
-              return;
-            }
+            // Busy from before the first `await`, or a second tap creates a second account.
             this.stepBusy.set(true);
             try {
+              const nameErr = await this.checkNameUniqueness(n);
+              if (nameErr) {
+                this.notifier.error(nameErr);
+                return;
+              }
               const err = await this.runCreateAccountAndSeedCategories();
               if (err) {
                 console.error(err);

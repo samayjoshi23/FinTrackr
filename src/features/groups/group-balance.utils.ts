@@ -1,4 +1,4 @@
-import { GroupExpense, GroupSettlement, GroupMember, MemberBalance } from '../../shared/models/group.model';
+import { Group, GroupExpense, GroupSettlement, GroupMember, MemberBalance } from '../../shared/models/group.model';
 
 /**
  * Computes each member's net balance relative to `currentUserId`.
@@ -102,4 +102,10 @@ export function memberAvatarClass(memberId: string): string {
   const classes = ['button-violet', 'button-blue', 'button-amber', 'button-orange', 'button-red'];
   const idx = [...memberId].reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % classes.length;
   return classes[idx];
+}
+
+/** People who have joined a group. The creator always counts, and only once. */
+export function activeMemberCount(group: Pick<Group, 'creatorId' | 'members'>): number {
+  const joined = group.members.filter((m) => m.isActive).map((m) => m.memberId);
+  return new Set([group.creatorId, ...joined]).size;
 }

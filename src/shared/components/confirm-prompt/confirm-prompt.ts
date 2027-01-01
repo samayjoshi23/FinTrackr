@@ -47,7 +47,9 @@ export class ConfirmPrompt {
     }
   });
 
+  /** Ignores taps while the action runs or the dialog is already closing. */
   onConfirm(): void {
+    if (!this.open() || this.isLoading()) return;
     this.confirmed.emit(true);
   }
 

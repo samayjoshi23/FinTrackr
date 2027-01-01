@@ -72,6 +72,7 @@ export class NewGoal {
   }
 
   async onCreate(form: NgForm) {
+    if (this.saving()) return; // a second tap while the first is still saving
     if (form.invalid) {
       form.control.markAllAsTouched();
       this.notifier.error('Please fix the highlighted fields.');
@@ -126,7 +127,7 @@ export class NewGoal {
     this.saving.set(true);
     try {
       await this.goalsService.createGoal(payload);
-      this.router.navigateByUrl('/user/goals', { replaceUrl: true });
+      await this.router.navigateByUrl('/user/goals', { replaceUrl: true });
     } catch (e) {
       console.error(e);
       this.notifier.error('Could not create goal.');

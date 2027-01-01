@@ -123,6 +123,7 @@ export class AddTransaction {
   }
 
   async onSubmit(form: NgForm) {
+    if (this.saving()) return; // a second tap while the first is still saving
     if (form.invalid) {
       form.control.markAllAsTouched();
       this.notifier.error('Please fix the highlighted fields.');
@@ -183,13 +184,6 @@ export class AddTransaction {
           })
           .catch((e) => console.error(e));
       }
-
-      // Optimistic balance update
-      const delta = transactionPayload.type === 'income' ? rawAmount : -rawAmount;
-      const optimisticBalance = (Number(account.balance) || 0) + delta;
-      const updatedAccount: Account = { ...account, balance: optimisticBalance };
-      this.selectedAccount.set(updatedAccount);
-      await this.accountsService.writeAccountToCache(updatedAccount);
 
       const accountDocId = account.id || account.uid;
       void this.reportsService

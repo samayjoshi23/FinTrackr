@@ -8,13 +8,15 @@ import { AuthService } from '../auth/auth.service';
  * unless verification is switched off globally or for that user — see
  * {@link AuthService.mustVerifyEmail}. Google/SSO users always bypass.
  *
- * Runs AFTER {@link authGuard}, so `auth.currentUser` is always populated.
+ * Angular runs a route's guards at the same time, so this waits for the saved session itself:
+ * on a page refresh `auth.currentUser` is still `null` when the guard starts.
  */
 export const requireVerifiedEmailGuard: CanActivateFn = async () => {
   const auth = inject(Auth);
   const router = inject(Router);
   const authService = inject(AuthService);
 
+  await auth.authStateReady();
   const user = auth.currentUser;
   if (!user) return router.createUrlTree(['/login']);
 

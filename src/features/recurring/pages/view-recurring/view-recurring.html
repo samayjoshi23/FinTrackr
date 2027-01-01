@@ -44,7 +44,7 @@
         <div
           class="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 text-amber-700 text-xs font-medium"
         >
-          <ico name="pause" size="sm"></ico>
+          <ico name="stop" size="sm"></ico>
           <span>This schedule has been stopped and will not generate new payments.</span>
         </div>
       }
@@ -200,13 +200,14 @@
 <!-- Stop confirmation -->
 <app-confirm-prompt
   [(open)]="stopPromptOpen"
+  [(isLoading)]="acting"
   title="Stop this schedule?"
   [message]="
     'Payments for \'' +
     (recurring()?.description || 'this schedule') +
     '\' will no longer be tracked. You can restart it from the edit page.'
   "
-  icon="pause"
+  icon="stop"
   confirmText="Stop"
   cancelText="Cancel"
   severity="warn"
@@ -216,6 +217,7 @@
 <!-- Delete confirmation -->
 <app-confirm-prompt
   [(open)]="deletePromptOpen"
+  [(isLoading)]="acting"
   title="Delete schedule?"
   [message]="
     'This will permanently remove the recurring schedule for \'' +

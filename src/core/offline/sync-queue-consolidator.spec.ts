@@ -119,4 +119,18 @@ describe('consolidateQueue', () => {
     const out = consolidateQueue([e1, e2]);
     expect(out.length).toBe(2);
   });
+
+  it('adds up balance changes instead of keeping only the last', () => {
+    const d = (payload: Record<string, unknown>) =>
+      entry({ storeName: 'accounts', docId: 'a1', payload });
+    const merge = (...p: Record<string, unknown>[]) => consolidateQueue(p.map(d))[0].payload;
+
+    expect(merge({ _balanceDelta: -100 }, { name: 'x' }, { _balanceDelta: 30 })).toEqual({
+      name: 'x',
+      _balanceDelta: -70,
+    });
+    // On top of a balance the user typed in, and the other way round.
+    expect(merge({ balance: 500 }, { _balanceDelta: -100 })).toEqual({ balance: 400 });
+    expect(merge({ _balanceDelta: -100 }, { balance: 500 })).toEqual({ balance: 500 });
+  });
 });

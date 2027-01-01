@@ -4,12 +4,20 @@ import { Router } from '@angular/router';
 import { Auth } from '@angular/fire/auth';
 import { Icon } from '../../../../shared/components/icon/icon';
 import { NotificationService } from '../../notification.service';
+import { safeDeepLink } from '../../safe-deep-link';
 import { AccountsService } from '../../../accounts/accounts.service';
 import { Account } from '../../../../shared/models/account.model';
 import { AppNotification, NotificationAction, NotificationType } from '../../../../shared/models/notification.model';
 import { AccountInviteService } from '../../../accounts/account-invite.service';
 import { GroupInviteService } from '../../../groups/group-invite.service';
 import { NotifierService } from '../../../../shared/components/notifier/notifier.service';
+
+/** The server's ways of saying an invite can no longer be answered. */
+const CLOSED_INVITE_CODES = new Set([
+  'functions/not-found',
+  'functions/permission-denied',
+  'functions/failed-precondition',
+]);
 
 @Component({
   selector: 'app-notification-list',
@@ -28,6 +36,8 @@ export class NotificationList implements OnInit {
 
   readonly accounts = signal<Account[]>([]);
   readonly userId = signal<string>('');
+  /** Invites whose answer is on its way to the server. */
+  readonly answering = signal<ReadonlySet<string>>(new Set());
 
   /** trackBy for *cdkVirtualFor. */
   readonly trackById = (_: number, n: AppNotification) => n.id;
@@ -71,6 +81,8 @@ export class NotificationList implements OnInit {
     if (n.status === 'UNREAD') {
       void this.notifService.markAsRead(n.id);
     }
+    // A group can't be opened before joining; the card's own buttons answer the invite.
+    if (n.type === 'GROUP_INVITE') return;
     const target = safeDeepLink(n.actionData?.deepLink);
     if (target) {
       void this.router.navigateByUrl(target);
@@ -79,7 +91,8 @@ export class NotificationList implements OnInit {
 
   onAction(event: Event, n: AppNotification, action: NotificationAction): void {
     event.stopPropagation();
-    void this.notifService.markAsActionTaken(n.id);
+    // An invite stays open until the server has taken the answer.
+    if (action !== 'ACCEPT' && action !== 'REJECT') void this.notifService.markAsActionTaken(n.id);
 
     switch (action) {
       case 'PAY': {
@@ -93,42 +106,47 @@ export class NotificationList implements OnInit {
         break;
       }
       case 'ACCEPT':
-      case 'REJECT': {
-        if (n.type === 'GROUP_INVITE') {
-          const groupId = n.actionData?.groupId ?? n.entityId;
-          if (!groupId) {
-            this.notifier.error('Missing group for this invite.');
-            break;
-          }
-          void this.groupInvite
-            .respond(groupId, action === 'ACCEPT')
-            .then(() => {
-              this.notifier.success(action === 'ACCEPT' ? 'You joined the group.' : 'Group invite declined.');
-              if (action === 'ACCEPT') void this.router.navigateByUrl(`/user/groups/${groupId}`);
-            })
-            .catch((e) => {
-              console.error(e);
-              this.notifier.error(e instanceof Error ? e.message : 'Could not update the invite.');
-            });
-          break;
-        }
-        if (n.type !== 'ACCOUNT_INVITE') break;
-        const accountId = n.accountId ?? n.actionData?.accountId ?? n.entityId;
-        if (!accountId) {
-          this.notifier.error('Missing account for this invite.');
-          break;
-        }
-        void this.accountInvite
-          .respond(accountId, action === 'ACCEPT')
-          .then(() => this.notifier.success(action === 'ACCEPT' ? 'You joined the account.' : 'Invite declined.'))
-          .catch((e) => {
-            console.error(e);
-            this.notifier.error(e instanceof Error ? e.message : 'Could not update the invite.');
-          });
+      case 'REJECT':
+        void this.answerInvite(n, action === 'ACCEPT');
         break;
-      }
       case 'REMIND':
         break;
+    }
+  }
+
+  private async answerInvite(n: AppNotification, accept: boolean): Promise<void> {
+    const isGroup = n.type === 'GROUP_INVITE';
+    if (!isGroup && n.type !== 'ACCOUNT_INVITE') return;
+    const id = isGroup
+      ? (n.actionData?.groupId ?? n.entityId)
+      : (n.accountId ?? n.actionData?.accountId ?? n.entityId);
+    if (!id) {
+      this.notifier.error(`Missing ${isGroup ? 'group' : 'account'} for this invite.`);
+      return;
+    }
+    if (this.answering().has(n.id)) return;
+    this.answering.update((ids) => new Set(ids).add(n.id));
+    try {
+      await (isGroup ? this.groupInvite : this.accountInvite).respond(id, accept);
+      void this.notifService.markAsActionTaken(n.id);
+      if (isGroup) {
+        this.notifier.success(accept ? 'You joined the group.' : 'Group invite declined.');
+        if (accept) void this.router.navigateByUrl(`/user/groups/${id}`);
+      } else {
+        this.notifier.success(accept ? 'You joined the account.' : 'Invite declined.');
+      }
+    } catch (e) {
+      console.error(e);
+      const code = (e as { code?: string }).code ?? '';
+      if (CLOSED_INVITE_CODES.has(code)) {
+        // Withdrawn, deleted or already answered: trying again can't work.
+        void this.notifService.markAsActionTaken(n.id);
+        this.notifier.error((e as Error).message);
+      } else {
+        this.notifier.error('Could not update the invite. Please try again.');
+      }
+    } finally {
+      this.answering.update((ids) => new Set([...ids].filter((other) => other !== n.id)));
     }
   }
 
@@ -157,6 +175,7 @@ export class NotificationList implements OnInit {
       case 'ACCOUNT_INVITE_ACCEPTED':
       case 'ACCOUNT_INVITE_DECLINED':
       case 'ACCOUNT_MEMBER_REMOVED':
+      case 'ACCOUNT_DELETED':
         return 'user-group';
       default:
         return 'bell';
@@ -181,6 +200,7 @@ export class NotificationList implements OnInit {
       case 'ACCOUNT_INVITE_ACCEPTED':
       case 'ACCOUNT_INVITE_DECLINED':
       case 'ACCOUNT_MEMBER_REMOVED':
+      case 'ACCOUNT_DELETED':
         return 'notif-tonic--group';
       case 'MONTH_END_SUMMARY':
         return 'notif-tonic--income';
@@ -224,21 +244,4 @@ export class NotificationList implements OnInit {
     if (h < 48) return `${h}h ago`;
     return `${Math.floor(h / 24)}d ago`;
   }
-}
-
-/**
- * Validate a notification's deep link before routing. Notification docs are
- * written by Cloud Functions today, but rules could not-yet-detect a malformed
- * or malicious value — enforce that any target starts with `/user/` (an
- * absolute in-app path) and does not begin with `//` (protocol-relative URL
- * that some routers treat as external). Returns null when the link should be
- * ignored.
- */
-function safeDeepLink(link: unknown): string | null {
-  if (typeof link !== 'string') return null;
-  const trimmed = link.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith('//')) return null;
-  if (!trimmed.startsWith('/user/')) return null;
-  return trimmed;
 }

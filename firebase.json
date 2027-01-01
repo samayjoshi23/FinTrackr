@@ -11,6 +11,7 @@
       "ignore": [
         "node_modules",
         ".git",
+        "test",
         "firebase-debug.log",
         "firebase-debug.*.log",
         "*.local",
@@ -37,6 +38,15 @@
       }
     ],
     "headers": [
+      {
+        "source": "**",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
       {
         "source": "/manifest.webmanifest",
         "headers": [

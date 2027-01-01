@@ -1,3 +1,15 @@
+/**
+ * Payload key on `accounts` updates holding an amount to ADD to the balance. Unlike other
+ * fields these accumulate: merging two entries sums them (see `consolidateQueue`).
+ */
+export const BALANCE_DELTA_KEY = '_balanceDelta';
+
+/**
+ * Payload flag on `transactions` updates and deletes whose balance change is NOT queued
+ * separately: the sync worker makes both in one step (see `TransactionBalanceRemote`).
+ */
+export const MOVES_BALANCE_KEY = '_movesBalance';
+
 export interface PostSyncCallable {
   name: string;
   payload: Record<string, unknown>;

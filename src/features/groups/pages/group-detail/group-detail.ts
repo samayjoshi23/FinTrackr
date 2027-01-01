@@ -308,10 +308,11 @@ export class GroupDetail implements OnInit {
     if (!expense) return;
     const g = this.group();
     if (!g) return;
+    this.deletePromptOpen.set(false);
+    this.expenseToDelete.set(null); // a second tap finds nothing left to delete
     try {
       await this.expensesService.deleteExpense(g.id, expense.id);
       this.expenses.update((list) => list.filter((e) => e.id !== expense.id));
-      this.expenseToDelete.set(null);
       this.notifier.success('Expense removed.');
     } catch {
       this.notifier.error('Could not delete expense.');

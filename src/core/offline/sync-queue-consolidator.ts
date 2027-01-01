@@ -1,4 +1,4 @@
-import { SyncQueueEntry } from './sync-queue.model';
+import { BALANCE_DELTA_KEY, SyncQueueEntry } from './sync-queue.model';
 
 /**
  * A queue entry that stands in for one or more original entries.
@@ -20,6 +20,7 @@ export interface ConsolidatedEntry extends SyncQueueEntry {
  *   - create + update(s)  → one create with the updates shallow-merged in
  *     (later wins per field, `_syncPreassignedId` preserved).
  *   - update + update(s)  → one update, payloads shallow-merged later-wins.
+ *     Queued balance deltas are summed instead (see `mergePayload`).
  *   - update(s) + delete  → just the delete (with the delete's own payload,
  *     e.g. `_groupId` for subcollection path reconstruction).
  *   - create + … + delete → the whole chain is dropped (doc never existed
@@ -87,7 +88,7 @@ function consolidateGroup(entries: SyncQueueEntry[]): ConsolidatedEntry[] {
   const base = entries[0];
   const mergedPayload: Record<string, unknown> = { ...base.payload };
   for (let i = 1; i < entries.length; i++) {
-    Object.assign(mergedPayload, entries[i].payload);
+    mergePayload(mergedPayload, entries[i].payload);
   }
   // The create's preassigned id must survive later update payloads (which lack it).
   if (typeof base.payload['_syncPreassignedId'] === 'string') {
@@ -102,6 +103,19 @@ function consolidateGroup(entries: SyncQueueEntry[]): ConsolidatedEntry[] {
       postSyncCallables: mergeCallables(entries),
     },
   ];
+}
+
+/**
+ * Later fields win, except balance deltas, which add up. A delta on top of a known balance is
+ * folded into it, and a later explicit balance replaces any delta before it.
+ */
+function mergePayload(into: Record<string, unknown>, next: Record<string, unknown>): void {
+  const { [BALANCE_DELTA_KEY]: nextDelta, ...fields } = next;
+  Object.assign(into, fields);
+  if ('balance' in fields) delete into[BALANCE_DELTA_KEY];
+  if (nextDelta === undefined) return;
+  if ('balance' in into) into['balance'] = Number(into['balance']) + Number(nextDelta);
+  else into[BALANCE_DELTA_KEY] = Number(into[BALANCE_DELTA_KEY] ?? 0) + Number(nextDelta);
 }
 
 function mergeCallables(entries: SyncQueueEntry[]): SyncQueueEntry['postSyncCallables'] {

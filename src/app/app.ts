@@ -33,6 +33,7 @@ export class App {
 
   unlocking = signal(false);
   unlockFailed = signal(false);
+  signingOut = signal(false);
 
   /**
    * In-app boot overlay (same visuals as `index.html`). Only for cold document load or refresh;
@@ -116,6 +117,16 @@ export class App {
       });
     }, 60_000);
     this.destroyRef.onDestroy(() => window.clearInterval(pollHandle));
+  }
+
+  /** Way in for someone whose fingerprint or passkey no longer works: sign in again. */
+  async signOutFromLock(): Promise<void> {
+    this.signingOut.set(true);
+    try {
+      await this.authService.logout();
+    } finally {
+      this.signingOut.set(false);
+    }
   }
 
   async triggerBiometric(): Promise<void> {

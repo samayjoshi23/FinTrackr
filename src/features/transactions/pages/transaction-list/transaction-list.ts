@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, effect, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { Auth } from '@angular/fire/auth';
 import { ScrollingModule } from '@angular/cdk/scrolling';
 import { FormsModule } from '@angular/forms';
@@ -7,7 +7,9 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { Icon } from '../../../../shared/components/icon/icon';
 import { TransactionRecord } from '../../../../shared/models/transaction.model';
 import { Account, AccountMember, memberStatusOf } from '../../../../shared/models/account.model';
+import { TransactionListFilter } from '../../../../shared/models/transaction-query.model';
 import { TransactionsService } from '../../transactions.service';
+import { transactionIcon } from '../../transaction-icon';
 import { NotifierService } from '../../../../shared/components/notifier/notifier.service';
 import { Category } from '../../../categories/types';
 import { AccountsService } from '../../../accounts/accounts.service';
@@ -78,6 +80,14 @@ export class TransactionList {
   constructor() {
     effect(() => {
       if (!this.txDetailOpen()) this.selectedTransaction.set(null);
+    });
+
+    // Rows changed: an edit made here, or a change by someone else on a shared account.
+    effect(() => {
+      this.transactionsService.myTransactions();
+      untracked(() => {
+        if (!this.loading()) void this.refreshShownRows();
+      });
     });
   }
 
@@ -226,19 +236,44 @@ export class TransactionList {
     this.searchDebounceHandle = setTimeout(() => void this.reloadFromFilters(), 300);
   }
 
+  private currentFilter(): TransactionListFilter {
+    return {
+      search: this.searchQuery().trim() || undefined,
+      type: this.typeFilter(),
+      category: this.categoryFilter(),
+      datePreset: this.dateFilter(),
+      dateFrom: this.dateFrom() || undefined,
+      dateTo: this.dateTo() || undefined,
+      paidBy: this.paidByFilter(),
+    };
+  }
+
+  /** Re-read the rows already on screen, without the loading state or losing the scroll position. */
+  private async refreshShownRows(): Promise<void> {
+    const shown = Math.max(this.pageSize, this.displayedTransactions().length);
+    try {
+      const filter = this.currentFilter();
+      const r = await this.transactionsService.getTransactionsPage(filter, 0, shown);
+      const outdated =
+        this.loading() ||
+        this.loadingMore() ||
+        JSON.stringify(filter) !== JSON.stringify(this.currentFilter());
+      if (outdated) return;
+      this.displayedTransactions.set(r.items);
+      this.totalFiltered.set(r.total);
+      this.totalIncome.set(r.totals.income);
+      this.totalExpense.set(r.totals.expense);
+      this.hasMore.set(r.hasMore || r.historyComplete === false);
+    } catch (e) {
+      console.warn('Could not refresh the transaction list', e);
+    }
+  }
+
   async reloadFromFilters() {
     this.loading.set(true);
     try {
       const r = await this.transactionsService.getTransactionsPage(
-        {
-          search: this.searchQuery().trim() || undefined,
-          type: this.typeFilter(),
-          category: this.categoryFilter(),
-          datePreset: this.dateFilter(),
-          dateFrom: this.dateFrom() || undefined,
-          dateTo: this.dateTo() || undefined,
-          paidBy: this.paidByFilter(),
-        },
+        this.currentFilter(),
         0,
         this.pageSize,
       );
@@ -270,15 +305,7 @@ export class TransactionList {
         await this.transactionsService.loadOlderTransactions();
       }
       const r = await this.transactionsService.getTransactionsPage(
-        {
-          search: this.searchQuery().trim() || undefined,
-          type: this.typeFilter(),
-          category: this.categoryFilter(),
-          datePreset: this.dateFilter(),
-          dateFrom: this.dateFrom() || undefined,
-          dateTo: this.dateTo() || undefined,
-          paidBy: this.paidByFilter(),
-        },
+        this.currentFilter(),
         offset,
         this.pageSize,
       );
@@ -300,15 +327,7 @@ export class TransactionList {
     void this.reloadFromFilters();
   }
 
-  iconForRow(t: TransactionRecord): string {
-    if (t.icon) return t.icon;
-    const c = (t.category ?? '').toLowerCase();
-    if (c.includes('food') || c.includes('dining')) return 'utensils';
-    if (c.includes('transport') || c.includes('travel')) return 'car-side';
-    if (c.includes('bill') || c.includes('electric')) return 'notes';
-    if (c.includes('entertain') || c.includes('stream')) return 'entertainment';
-    return 'wallet';
-  }
+  protected readonly iconForRow = transactionIcon;
 
   sourceLabel(t: TransactionRecord): string {
     const s = t.source?.trim();

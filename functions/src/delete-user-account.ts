@@ -10,6 +10,7 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
+import { notifyAccountDeleted } from './delete-account-cascade';
 
 const BATCH_SIZE = 500;
 
@@ -59,6 +60,9 @@ export const deleteUserAccount = onCall(
         .where('ownerId', '==', uid)
         .get();
       const ownedAccountIds = ownedAccountsSnap.docs.map((d) => d.id);
+
+      // Members of this person's shared accounts lose them too, so tell them first.
+      for (const d of ownedAccountsSnap.docs) await notifyAccountDeleted(d.id, d.data());
 
       // ── 2. Delete data linked via accountId ────────────────────────────
       for (const accountId of ownedAccountIds) {
@@ -172,7 +176,9 @@ async function handleGroupCleanup(
     const isSoleMember = otherMembers.length === 0;
 
     if (isCreator && isSoleMember) {
-      // Delete entire group + subcollections
+      // Delete entire group + subcollections. Marked first so `onGroupExpenseWritten` doesn't
+      // take each expense for one that was undone.
+      await db.doc(`groups/${groupId}`).update({ deleting: true });
       await deleteSubcollection(db, `groups/${groupId}`, 'expenses');
       await deleteSubcollection(db, `groups/${groupId}`, 'settlements');
       await db.doc(`groups/${groupId}`).delete();

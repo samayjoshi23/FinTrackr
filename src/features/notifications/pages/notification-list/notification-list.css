@@ -42,7 +42,8 @@
   background-color: color-mix(in srgb, var(--color-primary) 8%, transparent);
 }
 
-.filter-tab--active {
+.filter-tab--active,
+.filter-tab--active:hover {
   background-color: var(--color-primary);
   color: var(--color-bg-elevated);
   border-color: var(--color-primary);

@@ -11,9 +11,11 @@ import { GroupsService } from '../../groups.service';
 import { GroupExpensesService } from '../../group-expenses.service';
 import { GroupSettlementsService } from '../../group-settlements.service';
 import { GroupInviteService } from '../../group-invite.service';
+import { NetworkService } from '../../../../core/offline/network.service';
 import { NotifierService } from '../../../../shared/components/notifier/notifier.service';
 import { UsersLookupService, UserLookupHit } from '../../../../services/users-lookup.service';
 import {
+  activeMemberCount,
   computeBalances,
   memberAvatarClass,
   memberInitials,
@@ -42,6 +44,7 @@ export class GroupsList implements OnInit {
   private readonly expensesService = inject(GroupExpensesService);
   private readonly settlementsService = inject(GroupSettlementsService);
   private readonly inviteService = inject(GroupInviteService);
+  private readonly network = inject(NetworkService);
   private readonly notifier = inject(NotifierService);
   readonly usersLookup = inject(UsersLookupService);
   readonly privacyPrefs = inject(PrivacyPreferencesService);
@@ -75,7 +78,7 @@ export class GroupsList implements OnInit {
       return {
         group,
         netBalance: totalNetBalance(balances),
-        memberCount: group.members.filter((m) => m.isActive).length + 1,
+        memberCount: activeMemberCount(group),
       };
     });
   });
@@ -177,6 +180,11 @@ export class GroupsList implements OnInit {
       return;
     }
     if (this.creating()) return;
+    const invitees = this.invitedMembers();
+    if (invitees.length && !this.network.isOnline()) {
+      this.notifier.error('Connect to the internet to invite people to a group.');
+      return;
+    }
     this.creating.set(true);
     try {
       // Seed with the creator so invitees can render the creator's name (otherwise
@@ -190,26 +198,45 @@ export class GroupsList implements OnInit {
         isActive: true,
         joinedAt: null,
       };
-      const group = await this.groupsService.createGroup({
-        name,
-        currency: 'INR',
-        creatorId: this.ownerUid,
-        members: [creatorMember],
-      });
+      let group: Group;
+      try {
+        group = await this.groupsService.createGroup(
+          {
+            name,
+            currency: 'INR',
+            creatorId: this.ownerUid,
+            members: [creatorMember],
+          },
+          { awaitRemote: invitees.length > 0 },
+        );
+      } catch (e) {
+        if (!invitees.length) throw e;
+        // The group is queued and will still be created, so close the form: trying again
+        // would make a second one.
+        console.error('Group not confirmed by the server', e);
+        this.notifier.error(
+          'Slow connection: the group is saved and will sync, but nobody was invited.',
+        );
+        this.resetNewGroupForm();
+        return;
+      }
 
-      for (const m of this.invitedMembers()) {
+      const notInvited: string[] = [];
+      for (const m of invitees) {
         try {
           await this.inviteService.sendInvite(group.id, m.email);
         } catch (e) {
           console.error('Failed to send group invite', e);
+          notInvited.push(m.displayName || m.email);
         }
       }
 
-      this.notifier.success('Group created!');
-      this.newGroupName = '';
-      this.memberSearchQuery = '';
-      this.invitedMembers.set([]);
-      this.createExpanded.set(false);
+      if (notInvited.length) {
+        this.notifier.error(`Group created, but these invites failed: ${notInvited.join(', ')}.`);
+      } else {
+        this.notifier.success('Group created!');
+      }
+      this.resetNewGroupForm();
       await this.router.navigateByUrl(`/user/groups/${group.id}`, { replaceUrl: true });
     } catch (e) {
       console.error(e);
@@ -217,6 +244,13 @@ export class GroupsList implements OnInit {
     } finally {
       this.creating.set(false);
     }
+  }
+
+  private resetNewGroupForm(): void {
+    this.newGroupName = '';
+    this.memberSearchQuery = '';
+    this.invitedMembers.set([]);
+    this.createExpanded.set(false);
   }
 
   initials(name: string): string {

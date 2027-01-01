@@ -1,10 +1,10 @@
 /**
  * Recomputes and writes `monthlyReports/{docId}` for one account + month from Firestore data.
- * Mirrors the client rollup enough for scheduled autopay / month-end flows.
+ * Mirrors `ReportsService.buildMonthlyReportPayload` in the app, which must give the same numbers.
  */
 
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
-import { istDateKey } from './time-ist';
+import { istDateKey, istMonthKey } from './time-ist';
 
 export interface CategoryBreakdownEntry {
   name: string;
@@ -59,6 +59,63 @@ function filterBudgetsForMonth(
   });
 }
 
+interface MonthBudget {
+  /** Limit per category id. */
+  limits: Map<string, number>;
+  monthlyBudget: number;
+}
+
+const isOther = (name?: string) => name?.trim().toLowerCase() === 'other';
+
+/** The account's current plan. Limits of deleted categories and Income fall into "Other". */
+function planBudget(
+  plan: FirebaseFirestore.DocumentData,
+  categories: { uid: string; name: string }[],
+): MonthBudget {
+  const limits = new Map<string, number>();
+  for (const { uid, name } of categories) {
+    const limit = Number(plan['categoryBudgets']?.[uid] ?? 0);
+    if (limit > 0 && !isOther(name) && name.trim().toLowerCase() !== 'income') limits.set(uid, limit);
+  }
+  return { limits, monthlyBudget: Number(plan['monthlyBudget'] ?? 0) || 0 };
+}
+
+/** A past month keeps the limits it had at the time, whatever the plan says now. */
+function frozenBudget(report: FirebaseFirestore.DocumentData): MonthBudget {
+  const rows = Object.entries(
+    (report['categoryBreakdown'] ?? {}) as Record<string, CategoryBreakdownEntry>,
+  ).filter(([, row]) => Number(row.budget) > 0);
+  const limits = new Map(
+    rows
+      .filter(([key]) => key !== catKey('other'))
+      .map(([key, row]) => [key.replace(/^cat_/, ''), Number(row.budget)]),
+  );
+  const saved = Number(report['totalBudget'] ?? 0);
+  return {
+    limits,
+    monthlyBudget: saved > 0 ? saved : rows.reduce((sum, [, row]) => sum + Number(row.budget), 0),
+  };
+}
+
+/** One document per budget: accounts not opened since plans replaced these. */
+function legacyBudget(
+  budgets: FirebaseFirestore.DocumentData[],
+  byLowerName: Map<string, { uid: string; name: string }>,
+): MonthBudget {
+  const limits = new Map<string, number>();
+  let monthlyBudget = 0;
+  for (const b of budgets) {
+    const limit = Number(b['limit'] ?? b['amount'] ?? 0);
+    if (!(limit > 0)) continue;
+    monthlyBudget += limit;
+    const id =
+      String(b['categoryId'] ?? '').trim() ||
+      resolveExpenseCategory(String(b['category'] ?? ''), byLowerName).id;
+    if (id !== 'other') limits.set(id, (limits.get(id) ?? 0) + limit);
+  }
+  return { limits, monthlyBudget };
+}
+
 export async function recomputeMonthlyReportForAccount(
   accountId: string,
   ownerId: string,
@@ -70,13 +127,14 @@ export async function recomputeMonthlyReportForAccount(
   const dateEnd = new Date(y, mo, 0);
   const dateEndStr = `${monthKey}-${String(dateEnd.getDate()).padStart(2, '0')}`;
 
-  const [txSnap, budgetsSnap, catSnap, reportSnap] = await Promise.all([
+  const [txSnap, planSnap, budgetsSnap, catSnap, reportSnap] = await Promise.all([
     db
       .collection('transactions')
       .where('accountId', '==', accountId)
       .where('date', '>=', dateStart)
       .where('date', '<=', dateEndStr)
       .get(),
+    db.doc(`budgetPlans/${accountId}`).get(),
     db.collection('budgets').where('accountId', '==', accountId).where('ownerId', '==', ownerId).get(),
     db.collection('categories').where('accountId', '==', accountId).where('ownerId', '==', ownerId).get(),
     db
@@ -118,41 +176,51 @@ export async function recomputeMonthlyReportForAccount(
     }
   }
 
-  const budgets = filterBudgetsForMonth(monthKey, budgetsSnap.docs.map((d) => d.data()));
-  const budgetByCategory = new Map<string, number>();
-  for (const b of budgets) {
-    const limit = Number(b['limit'] ?? b['amount'] ?? 0);
-    if (!limit) continue;
-    const catId = String(b['categoryId'] ?? '').trim();
-    if (catId) {
-      budgetByCategory.set(catId, (budgetByCategory.get(catId) ?? 0) + limit);
-    } else {
-      const catName = String(b['category'] ?? '').trim() || 'Uncategorized';
-      const { id } = resolveExpenseCategory(catName, byLowerName);
-      budgetByCategory.set(id, (budgetByCategory.get(id) ?? 0) + limit);
-    }
-  }
-
-  const totalBudget = [...budgetByCategory.values()].reduce((a, b) => a + b, 0);
-  const totalBudgetUsed = totalBudget > 0 ? Math.round((totalExpense / totalBudget) * 100) : 0;
+  const existing = reportSnap.docs[0]?.data();
+  const frozen = monthKey < istMonthKey() ? existing : undefined;
+  const { limits, monthlyBudget } = frozen
+    ? frozenBudget(frozen)
+    : planSnap.exists
+      ? planBudget(planSnap.data()!, categories)
+      : legacyBudget(
+          filterBudgetsForMonth(monthKey, budgetsSnap.docs.map((d) => d.data())),
+          byLowerName,
+        );
+  const totalBudgetUsed =
+    monthlyBudget > 0 ? Math.round((totalExpense / monthlyBudget) * 100) : 0;
 
   const byId = new Map(categories.map((c) => [c.uid, c]));
-  const ids = new Set<string>();
-  expenseByCategory.forEach((_, k) => ids.add(k));
-  budgetByCategory.forEach((_, k) => ids.add(k));
-  categories.forEach((c) => ids.add(c.uid));
+  const ids = new Set([...expenseByCategory.keys(), ...limits.keys(), ...byId.keys()]);
 
   const categoryBreakdown: Record<string, CategoryBreakdownEntry> = {};
+  const addRow = (id: string, name: string, amount: number, budget: number | null) => {
+    categoryBreakdown[catKey(id)] = {
+      name,
+      amount,
+      budget,
+      used: budget ? Math.round((amount / budget) * 100) : 0,
+      overspent: !!budget && amount > budget,
+    };
+  };
+  let limitTotal = 0;
+  let limitedSpend = 0;
   for (const id of ids) {
+    if (id === 'other' || isOther(byId.get(id)?.name)) continue; // the derived row below
     const exp = expenseByCategory.get(id);
     const amount = exp?.amount ?? 0;
-    const budget = budgetByCategory.has(id) ? budgetByCategory.get(id)! : null;
-    const cat = byId.get(id);
-    const name = cat?.name ?? exp?.displayName ?? 'Other';
-    const used = budget !== null && budget > 0 ? Math.round((amount / budget) * 100) : 0;
-    const overspent = budget !== null && budget > 0 && amount > budget;
-    categoryBreakdown[catKey(id)] = { name, amount, budget, used, overspent };
+    const budget = limits.get(id) ?? null;
+    if (budget) {
+      limitTotal += budget;
+      limitedSpend += amount;
+    }
+    const savedName = existing?.['categoryBreakdown']?.[catKey(id)]?.name;
+    addRow(id, byId.get(id)?.name ?? exp?.displayName ?? savedName ?? 'Other', amount, budget);
   }
+
+  // "Other": the leftover allowance, and all spend outside a budgeted category.
+  const otherLimit = Math.max(0, monthlyBudget - limitTotal);
+  const otherAmount = Math.max(0, totalExpense - limitedSpend);
+  if (otherLimit > 0 || otherAmount > 0) addRow('other', 'Other', otherAmount, otherLimit || null);
 
   const savings = totalIncome - totalExpense;
   const now = FieldValue.serverTimestamp();
@@ -165,23 +233,20 @@ export async function recomputeMonthlyReportForAccount(
     totalExpense,
     savings,
     totalBudgetUsed,
+    totalBudget: monthlyBudget,
     categoryBreakdown,
     updatedAt: now,
     date: day,
   };
 
-  if (!reportSnap.empty) {
-    const doc = reportSnap.docs[0];
-    const existing = doc.data();
-    await doc.ref.set(
-      {
-        ...payload,
-        recurrings: existing['recurrings'] ?? { totalIncome: 0, totalExpense: 0, spentOn: [] },
-        isFinalized: existing['isFinalized'] ?? false,
-        createdAt: existing['createdAt'] ?? now,
-      },
-      { merge: true },
-    );
+  if (existing) {
+    // `update` replaces categoryBreakdown whole; a merge would keep rows that no longer exist.
+    await reportSnap.docs[0].ref.update({
+      ...payload,
+      recurrings: existing['recurrings'] ?? { totalIncome: 0, totalExpense: 0, spentOn: [] },
+      isFinalized: existing['isFinalized'] ?? false,
+      createdAt: existing['createdAt'] ?? now,
+    });
   } else {
     const ref = db.collection('monthlyReports').doc();
     await ref.set({

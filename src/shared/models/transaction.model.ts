@@ -93,7 +93,8 @@ export interface RecurringTransactionCreateInput {
   isAutoPay?: boolean | null;
   isActive?: boolean;
 
-  lastPaymentDate: Date;
+  /** `null` until the first payment is recorded. */
+  lastPaymentDate: Date | null;
   nextPaymentDate: Date;
   createdAt?: typeof serverTimestamp | null;
   updatedAt?: typeof serverTimestamp | null;

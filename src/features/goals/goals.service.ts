@@ -164,9 +164,13 @@ export class GoalsService {
 
   async deleteGoal(goalId: string): Promise<void> {
     await this.offlineCrud.remove('goals', goalId, async () => {
-      const ref = doc(this.firestore, `${GOALS_COLLECTION}/${goalId}`);
-      await deleteDoc(ref);
+      await this.applyPendingGoalDelete(goalId);
     });
+  }
+
+  /** The server side of a delete; also run by the sync worker for one made offline. */
+  async applyPendingGoalDelete(goalId: string): Promise<void> {
+    await deleteDoc(doc(this.firestore, `${GOALS_COLLECTION}/${goalId}`));
   }
 
   /** Direct Firestore read bypassing offline layer (used internally after create). */

@@ -186,8 +186,11 @@ export class AccountDetails {
         const id = this.route.snapshot.paramMap.get('id');
         if (!id) return;
         const fresh = list.find((a) => a.id === id);
+        const before = this.account();
         // Don't stomp an in-progress edit with an unrelated list emission.
         if (fresh && !this.editModalOpen) this.account.set(fresh);
+        // A moved balance means a transaction was added, changed or deleted, maybe by someone else.
+        if (fresh && before && fresh.balance !== before.balance) void this.loadRecentActivity(fresh);
       });
     });
   }
@@ -209,11 +212,7 @@ export class AccountDetails {
       }
       this.account.set(row);
       this.selectedAccount.set(await this.accountsService.getSelectedAccount());
-      const accountKey = row.uid ?? row.id;
-      const txs = await this.transactionsService
-        .getTransactionsForAccount(accountKey)
-        .catch(() => []);
-      this.recentActivity.set((txs ?? []).slice(0, 3));
+      await this.loadRecentActivity(row);
       // Fire-and-forget: fills in the owner's display name for the members strip.
       void this.resolveOwnerDisplayName(row.ownerId ?? '');
     } catch (e) {
@@ -223,6 +222,19 @@ export class AccountDetails {
     } finally {
       this.loading.set(false);
     }
+  }
+
+  private async loadRecentActivity(account: Account): Promise<void> {
+    const txs = await this.transactionsService
+      .getTransactionsForAccount(account.uid ?? account.id)
+      .catch(() => null);
+    if (txs) this.recentActivity.set(txs.slice(0, 3));
+  }
+
+  onTransactionUpdated(event: { transaction: TransactionRecord | null }): void {
+    this.selectedTransaction.set(event.transaction);
+    const a = this.account();
+    if (a) void this.loadRecentActivity(a);
   }
 
   private async refreshSelectedAccount() {
@@ -267,7 +279,7 @@ export class AccountDetails {
 
   async saveAccountEdit(form: NgForm): Promise<void> {
     const a = this.account();
-    if (!a) return;
+    if (!a || this.savingEdit()) return;
     if (form.invalid || this.editBalance === null || Number.isNaN(Number(this.editBalance))) {
       form.control.markAllAsTouched();
       this.notifier.error('Enter a valid name and balance.');
@@ -285,7 +297,6 @@ export class AccountDetails {
         this.account.set(fresh);
         const sel = this.selectedAccount();
         if (sel?.id === fresh.id) {
-          await this.accountsService.writeAccountToCache(fresh);
           this.selectedAccount.set(fresh);
           await this.reportsService
             .rebuildCurrentMonthReport()
@@ -339,7 +350,6 @@ export class AccountDetails {
       }
       const sel = this.selectedAccount();
       if (sel?.id === a.id && fresh) {
-        await this.accountsService.writeAccountToCache(fresh);
         await this.refreshSelectedAccount();
       }
     } catch (e) {
@@ -356,7 +366,7 @@ export class AccountDetails {
   /** Accept a pending invite: become an active member and notify the owner. */
   async onAcceptInvite(): Promise<void> {
     const a = this.account();
-    if (!a) return;
+    if (!a || this.joiningOrLeaving()) return;
     this.joiningOrLeaving.set(true);
     try {
       await this.accountsService.joinAccount(a.id);
@@ -379,7 +389,7 @@ export class AccountDetails {
    */
   async onRejectInvite(): Promise<void> {
     const a = this.account();
-    if (!a) return;
+    if (!a || this.joiningOrLeaving()) return;
     this.joiningOrLeaving.set(true);
     try {
       await this.accountsService.leaveAccount(a.id);
@@ -395,7 +405,7 @@ export class AccountDetails {
 
   async onLeaveAccount(): Promise<void> {
     const a = this.account();
-    if (!a) return;
+    if (!a || this.joiningOrLeaving()) return;
     this.joiningOrLeaving.set(true);
     try {
       await this.accountsService.leaveAccount(a.id);
@@ -423,7 +433,7 @@ export class AccountDetails {
 
   async pickNewMember(hit: UserLookupHit): Promise<void> {
     const a = this.account();
-    if (!a) return;
+    if (!a || this.memberBusy()) return;
     const existing = (a.members ?? []).find((m) => m.memberId === hit.uid);
     const existingStatus = existing ? memberStatusOf(existing) : null;
     if (existingStatus === 'active') {
@@ -464,7 +474,7 @@ export class AccountDetails {
   async onResendInvite(): Promise<void> {
     const a = this.account();
     const m = this.selectedMember();
-    if (!a || !m) return;
+    if (!a || !m || this.memberBusy()) return;
     this.memberBusy.set(true);
     try {
       await this.accountsService.resendInvite(a.id, m.memberId);
@@ -482,7 +492,7 @@ export class AccountDetails {
   async onReInvite(): Promise<void> {
     const a = this.account();
     const m = this.selectedMember();
-    if (!a || !m) return;
+    if (!a || !m || this.memberBusy()) return;
     this.memberBusy.set(true);
     try {
       await this.accountsService.addMember(a.id, {
@@ -554,7 +564,7 @@ export class AccountDetails {
     this.removeConfirmOpen.set(false);
     if (!confirmed) return;
     const a = this.account();
-    if (!a) return;
+    if (!a || this.removing()) return;
     this.removing.set(true);
     try {
       await this.accountsService.deleteAccount(a.id);

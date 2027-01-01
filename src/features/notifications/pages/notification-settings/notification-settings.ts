@@ -1,6 +1,7 @@
 import { Component, inject } from '@angular/core';
 import { Router } from '@angular/router';
 import { Icon } from '../../../../shared/components/icon/icon';
+import { NotifierService } from '../../../../shared/components/notifier/notifier.service';
 import {
   NotificationPreferences,
   NotificationPreferencesService,
@@ -23,6 +24,7 @@ interface NotifSettingRow {
 })
 export class NotificationSettings {
   private readonly router = inject(Router);
+  private readonly notifier = inject(NotifierService);
   readonly notificationPrefs = inject(NotificationPreferencesService);
 
   readonly rows: NotifSettingRow[] = [
@@ -62,7 +64,12 @@ export class NotificationSettings {
     void this.router.navigateByUrl('/user/settings');
   }
 
-  setPref(key: PrefKey, value: boolean): void {
-    void this.notificationPrefs.patch({ [key]: value } as Partial<NotificationPreferences>);
+  async setPref(key: PrefKey, value: boolean): Promise<void> {
+    try {
+      await this.notificationPrefs.patch({ [key]: value });
+    } catch (e) {
+      console.error('Saving notification settings failed', e);
+      this.notifier.error('Could not save this setting. Please try again.');
+    }
   }
 }

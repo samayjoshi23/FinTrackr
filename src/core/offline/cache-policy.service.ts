@@ -169,6 +169,19 @@ export class CachePolicyService {
   }
 
   /**
+   * Record that the local rows of `storeName` just changed, WITHOUT dropping TTLs: any
+   * network read already in flight is now older than the cache and must be discarded.
+   * Synchronous, so callers can bump before their first `await`.
+   */
+  noteLocalWrite(storeName: string): void {
+    this.storeEpochs.set(storeName, this.snapshotEpoch(storeName) + 1);
+    const prefix = `${KEY_PREFIX}${storeName}:`;
+    for (const k of this.burstMemo.keys()) {
+      if (k.startsWith(prefix)) this.burstMemo.delete(k);
+    }
+  }
+
+  /**
    * Force the next read for this fingerprint to hit the network by dropping its TTL row.
    * Call after every local mutation so the user sees their own change reflected without
    * waiting for the TTL to expire.
@@ -189,11 +202,8 @@ export class CachePolicyService {
    * the local write reflected within the same 500ms burst window.
    */
   async invalidateStore(storeName: string): Promise<void> {
-    this.storeEpochs.set(storeName, this.snapshotEpoch(storeName) + 1);
+    this.noteLocalWrite(storeName);
     const prefix = `${KEY_PREFIX}${storeName}:`;
-    for (const k of this.burstMemo.keys()) {
-      if (k.startsWith(prefix)) this.burstMemo.delete(k);
-    }
     const all = await this.cache.getAll<CacheMetaRow>(META_STORE);
     await Promise.all(
       all.filter((r) => typeof r?.key === 'string' && r.key.startsWith(prefix)).map((r) =>

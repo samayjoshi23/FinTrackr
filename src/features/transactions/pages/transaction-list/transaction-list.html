@@ -192,8 +192,8 @@
             (keydown.enter)="openTransactionDetail(t)"
             (keydown.space)="$event.preventDefault(); openTransactionDetail(t)"
           >
-            <div class="flex items-center gap-4">
-              <div class="flex items-center justify-center">
+            <div class="flex items-center gap-4 min-w-0 flex-1">
+              <div class="flex items-center justify-center shrink-0">
                 <ico [name]="iconForRow(t)" size="md" class="text-secondary"></ico>
               </div>
               <div class="flex flex-col min-w-0">

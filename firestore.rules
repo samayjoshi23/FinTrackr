@@ -39,6 +39,12 @@ service cloud.firestore {
         : (field in resource.data) && request.resource.data[field] == resource.data[field];
     }
 
+    // Deleting something that is already deleted (a repeat tap, a retry, another device)
+    // changes nothing, so it is allowed rather than reported as a failed change.
+    function alreadyGone() {
+      return isSignedIn() && resource == null;
+    }
+
     // ─── Account access helpers ─────────────────────────────────────────────
     function canAccessAccount(accountId) {
       let account = get(/databases/$(database)/documents/accounts/$(accountId)).data;
@@ -81,20 +87,44 @@ service cloud.firestore {
     }
 
     // ─── User profile & subcollections ──────────────────────────────────────
+    // A profile may only carry the signed-in user's own address (or none).
+    function hasOwnEmail() {
+      return request.resource.data.get('email', '') in ['', request.auth.token.get('email', '')];
+    }
+
+    // Push settings, read by the onNotificationCreate function.
+    function hasValidNotificationPreferences() {
+      let prefs = request.resource.data.notificationPreferences;
+      return prefs is map
+        && prefs.keys().hasOnly([
+          'expenseAlerts', 'budgetWarnings', 'billReminders',
+          'groupActivity', 'transactionUpdates'
+        ])
+        && prefs.get('expenseAlerts', true) is bool
+        && prefs.get('budgetWarnings', true) is bool
+        && prefs.get('billReminders', true) is bool
+        && prefs.get('groupActivity', true) is bool
+        && prefs.get('transactionUpdates', true) is bool;
+    }
+
     match /users/{userId} {
-      // Self-only. Directory-style lookups (email → uid for invites) go
-      // through the denormalized /user-directory collection below.
+      // Self-only. Email → uid lookups for invites go through the
+      // findUserByEmail callable, which trusts Firebase Auth, not this doc.
       allow read: if isSignedIn() && request.auth.uid == userId;
       // `skipEmailVerification` is admin-only (set in the console): a user must
       // never be able to exempt themselves from email verification.
       allow create: if isSignedIn() && request.auth.uid == userId
-        && !('skipEmailVerification' in request.resource.data);
+        && !('skipEmailVerification' in request.resource.data)
+        && hasOwnEmail();
       allow update: if isSignedIn()
         && request.auth.uid == userId
         && onlyUpdatingAllowedFields([
           'displayName', 'photoURL', 'email', 'provider',
-          'isOnboarded', 'updatedAt', 'createdAt', 'date'
-        ]);
+          'isOnboarded', 'updatedAt', 'createdAt', 'date',
+          'notificationPreferences'
+        ])
+        && (unchanged('email') || hasOwnEmail())
+        && (unchanged('notificationPreferences') || hasValidNotificationPreferences());
       allow delete: if false; // account deletion goes through a callable
 
       // Notifications: created by Cloud Functions only; client may read /
@@ -119,13 +149,12 @@ service cloud.firestore {
       }
     }
 
-    // ─── User directory (denormalized, hashed-email lookup) ────────────────
-    // Mirror of users/{uid} maintained by the onUserProfileWrite trigger.
-    // Exposes only { uid, displayName, photoURL, emailHash } — no email PII.
-    // Enumeration blocked by the hash requirement (attacker needs the exact
-    // email to build the hash; can't range-query on hash).
+    // ─── User directory (public profiles) ──────────────────────────────────
+    // Mirror of users/{uid} maintained by the onUserProfileWrite trigger:
+    // { uid, displayName, photoURL }. Readable one at a time by uid; listing
+    // and querying are denied so the user base can't be enumerated.
     match /user-directory/{userId} {
-      allow read: if isSignedIn();
+      allow get: if isSignedIn();
       allow write: if false;
     }
 
@@ -134,6 +163,11 @@ service cloud.firestore {
     // Members can READ but CANNOT WRITE — membership changes (add/remove) go
     // through respondAccountInvite (Admin SDK). This closes the member-DoS
     // finding (any member flipping isActive) and the ownership-transfer gap.
+    function hasValidCurrency() {
+      return request.resource.data.currency is string
+        && request.resource.data.currency.matches('^[A-Z]{3}$');
+    }
+
     match /accounts/{accountId} {
       // NOTE: the member clause MUST use `uid in resource.data.memberIds`, not
       // `memberIds.hasAny([uid])`. Queries are authorized statically: Firestore has to
@@ -145,14 +179,24 @@ service cloud.firestore {
       allow read: if canAccessExistingAccount()
         || accountId == request.auth.uid
         || (isSignedIn() && request.auth.uid in resource.data.memberIds);
-      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
+      // A doc id that is another user's uid is that user's primary account: nobody else
+      // may claim it. Membership only ever becomes active through the callables, so a new
+      // account can hold invites but no active members.
+      allow create: if isSignedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && (accountId == request.auth.uid
+          || !exists(/databases/$(database)/documents/users/$(accountId)))
+        && request.resource.data.get('activeMemberIds', []).size() == 0
+        && request.resource.data.get('members', []).size() <= 50
+        && hasValidCurrency();
       allow update: if (
           // Owner: full allowlist with identity/membership fields frozen.
           isAccountOwner()
           && onlyUpdatingAllowedFields([
             'name', 'balance', 'currency', 'isSelected', 'isActive',
-            'members', 'accountType', 'updatedAt', 'date'
+            'accountType', 'updatedAt', 'date'
           ])
+          && (unchanged('currency') || hasValidCurrency())
           && unchanged('ownerId')
           && unchanged('memberIds')
           && unchanged('activeMemberIds')
@@ -187,7 +231,7 @@ service cloud.firestore {
         && unchanged('accountId')
         && unchanged('uid')
         && unchanged('createdAt');
-      allow delete: if canAccessAccount(resource.data.accountId);
+      allow delete: if alreadyGone() || canAccessAccount(resource.data.accountId);
     }
 
     // ─── Monthly reports (accountId in doc) ─────────────────────────────────
@@ -214,7 +258,7 @@ service cloud.firestore {
         && unchanged('accountId')
         && unchanged('ownerId')
         && unchanged('createdAt');
-      allow delete: if isOwnerOfAccount(resource.data.accountId);
+      allow delete: if alreadyGone() || isOwnerOfAccount(resource.data.accountId);
     }
 
     // Single recurring budget plan per account (doc id == accountId).
@@ -239,7 +283,7 @@ service cloud.firestore {
         && unchanged('accountId')
         && unchanged('ownerId')
         && unchanged('createdAt');
-      allow delete: if isOwnerOfAccount(resource.data.accountId);
+      allow delete: if alreadyGone() || isOwnerOfAccount(resource.data.accountId);
     }
 
     // ─── Goals (account-scoped) — any active member may write ──────────────
@@ -250,7 +294,7 @@ service cloud.firestore {
         && unchanged('accountId')
         && unchanged('ownerId')
         && unchanged('createdAt');
-      allow delete: if canAccessAccount(resource.data.accountId);
+      allow delete: if alreadyGone() || canAccessAccount(resource.data.accountId);
     }
 
     // ─── Groups ─────────────────────────────────────────────────────────────
@@ -279,8 +323,13 @@ service cloud.firestore {
     match /groups/{groupId} {
       // Members-only read (was: any signed-in user).
       allow read: if canReadGroupData(resource.data);
+      // A new group holds only its creator; everyone else joins through an invite.
       allow create: if isSignedIn()
-        && request.resource.data.creatorId == request.auth.uid;
+        && request.resource.data.creatorId == request.auth.uid
+        && request.resource.data.memberIds == [request.auth.uid]
+        && request.resource.data.activeMemberIds == [request.auth.uid]
+        && request.resource.data.members.size() == 1
+        && request.resource.data.members[0].memberId == request.auth.uid;
       // Only the creator can update the group doc's basic fields.
       // memberIds / activeMemberIds / members / creatorId can NEVER change
       // via a client write — those come from Cloud Functions on invite flows.
@@ -316,7 +365,8 @@ service cloud.firestore {
           && unchanged('groupId')
           && unchanged('createdBy')
           && unchanged('createdAt');
-        allow delete: if resource.data.createdBy == request.auth.uid
+        allow delete: if alreadyGone()
+          || resource.data.createdBy == request.auth.uid
           || isGroupCreator(groupId);
       }
 

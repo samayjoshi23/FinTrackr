@@ -17,6 +17,7 @@ import {
 } from '../../shared/models/group.model';
 import { OfflineCrudService, PostSyncCallable } from '../../core/offline/offline-crud.service';
 import { IndexedDbCacheService } from '../../core/offline/indexed-db-cache.service';
+import { asFirestoreDate } from '../transactions/transaction-mapper';
 
 const STORE = 'group-settlements';
 
@@ -24,7 +25,8 @@ function settlementsPath(groupId: string) {
   return `groups/${groupId}/settlements`;
 }
 
-function toSettlement(id: string, data: GroupSettlementDocument): GroupSettlement {
+/** Accepts Firestore timestamps and, for a row just created here, plain dates. */
+export function toSettlement(id: string, data: GroupSettlementDocument): GroupSettlement {
   return {
     id,
     groupId: data.groupId,
@@ -35,12 +37,8 @@ function toSettlement(id: string, data: GroupSettlementDocument): GroupSettlemen
     amount: data.amount,
     currency: data.currency,
     note: data.note,
-    settledAt: data.settledAt
-      ? (data.settledAt as unknown as { toDate(): Date }).toDate()
-      : new Date(),
-    createdAt: data.createdAt
-      ? (data.createdAt as unknown as { toDate(): Date }).toDate()
-      : null,
+    settledAt: asFirestoreDate(data.settledAt) ?? new Date(),
+    createdAt: asFirestoreDate(data.createdAt),
   };
 }
 

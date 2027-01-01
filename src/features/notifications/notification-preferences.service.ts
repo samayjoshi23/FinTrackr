@@ -48,25 +48,40 @@ export class NotificationPreferencesService {
         const merged = { ...DEFAULTS, ...remote };
         this.prefs.set(merged);
         this.persistLocal(merged);
+      } else if (localStorage.getItem(STORAGE_KEY)) {
+        // Chosen on this device but never saved (the rules used to reject it): save it now.
+        await this.save(this.prefs());
       }
     } catch {
       // Offline — keep localStorage values
     }
   }
 
+  /**
+   * Applies a change at once and saves it. Offline, Firestore queues the write and the promise
+   * stays pending; it only rejects if the server refuses, and then the change is undone.
+   */
   async patch(update: Partial<NotificationPreferences>): Promise<void> {
-    const next = { ...this.prefs(), ...update };
-    this.prefs.set(next);
-    this.persistLocal(next);
-
-    if (this.userId) {
-      try {
-        const userRef = doc(this.firestore, `users/${this.userId}`);
-        await setDoc(userRef, { notificationPreferences: next }, { merge: true });
-      } catch {
-        // Offline — Firestore SDK will retry when back online
-      }
+    const before = this.prefs();
+    this.apply({ ...before, ...update });
+    try {
+      await this.save(this.prefs());
+    } catch (e) {
+      const undo = Object.keys(update).map((k) => [k, before[k as keyof NotificationPreferences]]);
+      this.apply({ ...this.prefs(), ...Object.fromEntries(undo) });
+      throw e;
     }
+  }
+
+  private apply(prefs: NotificationPreferences): void {
+    this.prefs.set(prefs);
+    this.persistLocal(prefs);
+  }
+
+  private async save(prefs: NotificationPreferences): Promise<void> {
+    if (!this.userId) return;
+    const userRef = doc(this.firestore, `users/${this.userId}`);
+    await setDoc(userRef, { notificationPreferences: prefs }, { merge: true });
   }
 
   teardown(): void {

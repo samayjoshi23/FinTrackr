@@ -237,6 +237,38 @@
       }
     </div>
 
+    <!-- Record today's payment -->
+    <div class="card rounded-xl flex items-center justify-between p-3 gap-3">
+      <div class="flex items-start gap-2">
+        <ico name="wallet" class="mt-0.5" size="sm"></ico>
+        <div class="flex flex-col">
+          <p class="text-sm font-semibold">
+            {{ type() === 'expense' ? 'Already paid today' : 'Already received today' }}
+          </p>
+          <span class="text-xs font-light">
+            Also adds this amount to your transactions today. Leave off to start from the next
+            payment date.
+          </span>
+        </div>
+      </div>
+      <label class="theme-switch">
+        <input
+          type="checkbox"
+          class="theme-switch__checkbox"
+          id="record-today-switch"
+          [attr.aria-label]="
+            type() === 'expense' ? 'Already paid today' : 'Already received today'
+          "
+          [checked]="recordToday()"
+          (change)="recordToday.set($any($event.target).checked)"
+        />
+        <span class="theme-switch__track">
+          <span class="theme-switch__thumb"></span>
+        </span>
+        <span class="theme-switch__label"></span>
+      </label>
+    </div>
+
     <!-- Submit -->
     <div class="flex items-center justify-center">
       <button

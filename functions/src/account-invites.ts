@@ -18,7 +18,7 @@
 import { onDocumentCreated, onDocumentUpdated } from 'firebase-functions/v2/firestore';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
-import { createNotification } from './notification-trigger';
+import { closeInvites, createNotification } from './notification-trigger';
 import type { AccountMember, MemberStatus } from './types';
 
 function memberStatusOf(m: { status?: unknown; isJoined?: unknown; isActive?: unknown }): MemberStatus {
@@ -37,28 +37,26 @@ function withStatus(m: AccountMember, status: MemberStatus): AccountMember {
   return { ...m, status, ...memberFlagsForStatus(status) };
 }
 
-function normalizeMembers(raw: unknown): AccountMember[] {
+/**
+ * An account's member rows. `members` is partly client-written when the account is created, so
+ * a row only counts as active if `activeMemberIds`, which only the server fills, agrees.
+ */
+function membersOf(account: FirebaseFirestore.DocumentData | undefined): AccountMember[] {
+  const raw = account?.['members'];
   if (!Array.isArray(raw)) return [];
-  if (raw.length && typeof raw[0] === 'string') {
-    return (raw as string[]).map((memberId) => ({
-      memberId,
-      memberDisplayName: '',
-      status: 'invited' as MemberStatus,
-      isJoined: false,
-      isActive: false,
-    }));
-  }
-  return (raw as Record<string, unknown>[]).map((m) => {
-    const isJoined = Boolean(m['isJoined']);
-    const isActive = Boolean(m['isActive']);
-    const status = memberStatusOf({ status: m['status'], isJoined, isActive });
-    const flags = memberFlagsForStatus(status);
+  const activeIds: unknown[] = Array.isArray(account?.['activeMemberIds'])
+    ? account['activeMemberIds']
+    : [];
+  return raw.map((entry: unknown) => {
+    const m = (typeof entry === 'string' ? { memberId: entry } : entry) as Record<string, unknown>;
+    const memberId = String(m['memberId'] ?? '');
+    const claimed = memberStatusOf(m);
+    const status = claimed === 'active' && !activeIds.includes(memberId) ? 'invited' : claimed;
     return {
-      memberId: String(m['memberId'] ?? ''),
+      memberId,
       memberDisplayName: String(m['memberDisplayName'] ?? ''),
       status,
-      isJoined: flags.isJoined,
-      isActive: flags.isActive,
+      ...memberFlagsForStatus(status),
     };
   });
 }
@@ -99,14 +97,16 @@ async function getDisplayName(uid: string, fallback: string): Promise<string> {
   return typeof name === 'string' && name.trim() ? name.trim() : fallback;
 }
 
-/** Fire the ACCOUNT_INVITE notification to one member. */
+/** Notify one member of an invite. It replaces earlier ones, so only one can be answered. */
 async function sendAccountInvite(
   ownerId: string,
   memberId: string,
   accountId: string,
   accountName: string,
   inviterName: string,
+  notificationId?: string,
 ): Promise<void> {
+  await closeInvites(memberId, 'ACCOUNT_INVITE', accountId, notificationId);
   await createNotification(memberId, {
     type: 'ACCOUNT_INVITE',
     title: 'Account invitation',
@@ -127,7 +127,7 @@ async function sendAccountInvite(
     subtitle: 'Shared account',
     source: 'social',
     priority: 'high',
-  });
+  }, notificationId);
 }
 
 /**
@@ -139,13 +139,14 @@ async function notifyNewPendingInvites(
   accountId: string,
   after: Record<string, unknown>,
   prevMembers: AccountMember[],
+  eventId: string,
 ): Promise<void> {
   const accountName = String(after['name'] ?? 'an account');
   const ownerId = String(after['ownerId'] ?? '');
   if (!ownerId) return;
 
   const prev = new Map(prevMembers.map((m) => [memberKey(m), m]));
-  const next = normalizeMembers(after['members']);
+  const next = membersOf(after);
 
   const inviterName = await getDisplayName(ownerId, 'Someone');
 
@@ -155,7 +156,8 @@ async function notifyNewPendingInvites(
     const was = prev.get(memberKey(m));
     const wasStatus = was ? memberStatusOf(was) : null;
     if (wasStatus === 'invited' || wasStatus === 'active') continue; // not a fresh invite
-    await sendAccountInvite(ownerId, m.memberId, accountId, accountName, inviterName);
+    // The event id stops a trigger that runs twice from inviting twice.
+    await sendAccountInvite(ownerId, m.memberId, accountId, accountName, inviterName, eventId);
   }
 }
 
@@ -163,7 +165,7 @@ export const onAccountCreated = onDocumentCreated('accounts/{accountId}', async 
   const after = event.data?.data();
   if (!after) return;
   const accountId = event.params['accountId'] as string;
-  await notifyNewPendingInvites(accountId, after, []);
+  await notifyNewPendingInvites(accountId, after, [], event.id);
 });
 
 export const onAccountUpdated = onDocumentUpdated('accounts/{accountId}', async (event) => {
@@ -171,7 +173,7 @@ export const onAccountUpdated = onDocumentUpdated('accounts/{accountId}', async 
   const after = event.data?.after.data();
   if (!before || !after) return;
   const accountId = event.params['accountId'] as string;
-  await notifyNewPendingInvites(accountId, after, normalizeMembers(before['members']));
+  await notifyNewPendingInvites(accountId, after, membersOf(before), event.id);
 });
 
 /** Load an account for a membership mutation; asserts the caller is the owner. */
@@ -204,7 +206,7 @@ async function loadOwnedAccount(
     data,
     ownerId,
     accountName: String(data['name'] ?? 'your account'),
-    members: normalizeMembers(data['members']),
+    members: membersOf(data),
   };
 }
 
@@ -223,14 +225,19 @@ function commitMembersTx(
   });
 }
 
-type RespondPayload = { accountId: string; accept: boolean };
+type RespondPayload = {
+  accountId: string;
+  accept: boolean;
+  /** Answering an invite, as opposed to leaving: declining then never removes a member. */
+  inviteOnly?: boolean;
+};
 
 export const respondAccountInvite = onCall(async (request) => {
   if (!request.auth?.uid) {
     throw new HttpsError('unauthenticated', 'Sign in required.');
   }
   const uid = request.auth.uid;
-  const { accountId, accept } = request.data as RespondPayload;
+  const { accountId, accept, inviteOnly } = request.data as RespondPayload;
   if (!accountId || typeof accept !== 'boolean') {
     throw new HttpsError('invalid-argument', 'accountId and accept are required.');
   }
@@ -243,13 +250,30 @@ export const respondAccountInvite = onCall(async (request) => {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new HttpsError('not-found', 'Account not found.');
     const data = snap.data()!;
-    const members = normalizeMembers(data['members']);
+    const members = membersOf(data);
     const idx = members.findIndex((m) => m.memberId === uid);
     if (idx < 0) throw new HttpsError('permission-denied', 'You are not invited to this account.');
+    const status = memberStatusOf(members[idx]);
+    // Only the owner can bring back someone who was removed or left, by inviting them again.
+    if (accept && status === 'inactive') {
+      throw new HttpsError('permission-denied', 'You are not invited to this account.');
+    }
+    // Already in the requested state (e.g. a repeated tap): nothing to change or announce.
+    if (status === (accept ? 'active' : 'inactive')) return null;
+    if (!accept && inviteOnly === true && status === 'active') {
+      throw new HttpsError('failed-precondition', 'You have already joined this account.');
+    }
     members[idx] = withStatus(members[idx], accept ? 'active' : 'inactive');
     commitMembersTx(tx, ref, members);
-    return { ownerId: String(data['ownerId'] ?? ''), accountName: String(data['name'] ?? 'your account') };
+    return {
+      ownerId: String(data['ownerId'] ?? ''),
+      accountName: String(data['name'] ?? 'your account'),
+      left: status === 'active',
+    };
   });
+
+  await closeInvites(uid, 'ACCOUNT_INVITE', accountId);
+  if (!ctx) return { ok: true };
 
   const inviteeName = await getDisplayName(uid, 'A member');
   if (accept) {
@@ -270,8 +294,10 @@ export const respondAccountInvite = onCall(async (request) => {
   } else {
     await createNotification(ctx.ownerId, {
       type: 'ACCOUNT_INVITE_DECLINED',
-      title: 'Invitation declined',
-      body: `${inviteeName} declined the invite to join "${ctx.accountName}".`,
+      title: ctx.left ? 'Member left' : 'Invitation declined',
+      body: ctx.left
+        ? `${inviteeName} left "${ctx.accountName}".`
+        : `${inviteeName} declined the invite to join "${ctx.accountName}".`,
       senderId: uid,
       receiverId: ctx.ownerId,
       accountId,
@@ -312,7 +338,7 @@ export const addAccountMember = onCall(async (request) => {
     if (memberId === ownerId) {
       throw new HttpsError('invalid-argument', 'The owner is already on the account.');
     }
-    const members = normalizeMembers(data['members']);
+    const members = membersOf(data);
     const idx = members.findIndex((m) => m.memberId === memberId);
     if (idx >= 0) {
       if (memberStatusOf(members[idx]) === 'active') {
@@ -360,7 +386,7 @@ export const removeAccountMember = onCall(async (request) => {
     if (ownerId !== callerUid) {
       throw new HttpsError('permission-denied', 'Only the account owner can manage members.');
     }
-    const members = normalizeMembers(data['members']);
+    const members = membersOf(data);
     const idx = members.findIndex((m) => m.memberId === memberId);
     if (idx < 0) throw new HttpsError('not-found', 'That user is not a member of this account.');
     const wasActive = memberStatusOf(members[idx]) === 'active';
@@ -372,6 +398,8 @@ export const removeAccountMember = onCall(async (request) => {
     commitMembersTx(tx, ref, members);
     return { ownerId, accountName: String(data['name'] ?? 'your account'), wasActive };
   });
+
+  await closeInvites(memberId, 'ACCOUNT_INVITE', accountId);
 
   // Only tell an actual (active) member they were removed. Canceling a still-pending
   // invite, or purging an already-inactive record, is silent — a "you were removed"

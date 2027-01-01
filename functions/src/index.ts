@@ -23,7 +23,8 @@ export {
   resendAccountInvite,
 } from './account-invites';
 export { sendGroupInvite, respondGroupInvite } from './group-invites';
-export { recordGroupSettlement, recordTransactionForUser, notifyGroupExpense } from './group-transactions';
-export { onUserProfileWrite } from './user-directory';
+export { recordGroupSettlement, notifyGroupExpense } from './group-transactions';
+export { onGroupExpenseWritten } from './group-expense-sync';
+export { onUserProfileWrite, findUserByEmail } from './user-directory';
 export { deleteUserAccount } from './delete-user-account';
 export { deleteAccountCascade } from './delete-account-cascade';

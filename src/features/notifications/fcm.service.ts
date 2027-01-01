@@ -1,14 +1,21 @@
 import { Injectable, inject } from '@angular/core';
+import { Router } from '@angular/router';
 import { Firestore, doc, deleteDoc, setDoc, serverTimestamp } from '@angular/fire/firestore';
 import { NotifierService } from '../../shared/components/notifier/notifier.service';
 import { environment } from '../../environment/environment';
+import { safeDeepLink } from './safe-deep-link';
 
 const DEVICE_ID_KEY = 'fintrackr-device-id';
+/** Whose push token this browser holds. */
+const TOKEN_OWNER_KEY = 'fintrackr-push-owner';
+/** Offline, a Firestore delete waits for the network; logging out must not. */
+const DEVICE_DELETE_TIMEOUT_MS = 3000;
 
 @Injectable({ providedIn: 'root' })
 export class FcmService {
   private readonly firestore = inject(Firestore);
   private readonly notifier = inject(NotifierService);
+  private readonly router = inject(Router);
 
   /** In-flight messaging module, kept so teardown can call `deleteToken`. */
   private messagingLoader:
@@ -17,6 +24,10 @@ export class FcmService {
 
   /** Unsubscribe for the foreground `onMessage` handler, so re-init/logout never stacks handlers. */
   private stopForegroundListener: (() => void) | null = null;
+
+  /** The user being set up. Auth re-emits the same user on every hourly token refresh. */
+  private activeUserId: string | null = null;
+  private listeningToWorker = false;
 
   /**
    * Requests push notification permission, gets the FCM token,
@@ -29,6 +40,8 @@ export class FcmService {
   async initForUser(userId: string): Promise<void> {
     if (!('Notification' in window)) return;
     if (!environment.firebase.vapidKey) return;
+    if (this.activeUserId === userId) return;
+    this.activeUserId = userId;
 
     if (!isPlausibleVapidKey(environment.firebase.vapidKey)) {
       // Fail loud here instead of letting PushManager reject with the opaque
@@ -47,8 +60,8 @@ export class FcmService {
 
       // Lazy-load the Messaging SDK — keeps it out of the initial chunk
       const mod = await this.loadMessaging();
-      if (!mod) return;
-      const { getMessaging, getToken, onMessage } = mod;
+      if (!mod) throw new Error('firebase/messaging could not be loaded');
+      const { getMessaging, getToken, deleteToken, onMessage } = mod;
       const messaging = getMessaging();
 
       // Register the FCM service worker on its own dedicated sub-scope so it never
@@ -70,21 +83,32 @@ export class FcmService {
         await waitForServiceWorkerActivation(swRegistration);
       }
 
+      // The token belongs to the browser, not to a person. Unless this same user already holds
+      // it, replace it: otherwise an old registration (someone who logged out offline, or the
+      // same user under a lost device id) would keep receiving pushes here. The server drops
+      // registrations whose token no longer exists.
+      let ownsToken = localStorage.getItem(TOKEN_OWNER_KEY) === userId;
+      if (!ownsToken) ownsToken = await deleteToken(messaging).catch(() => false);
+
       const token = await getToken(messaging, {
         vapidKey: environment.firebase.vapidKey,
         serviceWorkerRegistration: swRegistration,
       });
 
       if (token) {
+        if (this.activeUserId !== userId) return; // logged out meanwhile
         await this.registerDeviceToken(userId, token);
+        if (ownsToken) localStorage.setItem(TOKEN_OWNER_KEY, userId);
         this.stopForegroundListener?.();
         this.stopForegroundListener = onMessage(messaging, (payload) => {
           const title = payload.notification?.title ?? 'New notification';
           const body = payload.notification?.body ?? '';
           this.notifier.show(`${title}: ${body}`);
         });
+        this.openLinksFromWorker();
       }
     } catch (e) {
+      if (this.activeUserId === userId) this.activeUserId = null; // the next auth event retries
       // Log so silent permission / SW / token failures are diagnosable on-device.
       console.warn('FCM init failed', e);
     }
@@ -100,6 +124,8 @@ export class FcmService {
   async teardown(userId: string | null): Promise<void> {
     this.stopForegroundListener?.();
     this.stopForegroundListener = null;
+    this.activeUserId = null;
+    localStorage.removeItem(TOKEN_OWNER_KEY);
 
     const deviceId =
       typeof localStorage !== 'undefined' ? localStorage.getItem(DEVICE_ID_KEY) : null;
@@ -119,7 +145,10 @@ export class FcmService {
     // Then remove the device doc so `onNotificationCreate` stops targeting it.
     if (userId && deviceId) {
       try {
-        await deleteDoc(doc(this.firestore, `users/${userId}/devices/${deviceId}`));
+        await Promise.race([
+          deleteDoc(doc(this.firestore, `users/${userId}/devices/${deviceId}`)),
+          new Promise((resolve) => setTimeout(resolve, DEVICE_DELETE_TIMEOUT_MS)),
+        ]);
       } catch {
         /* offline or rules changed mid-flight — non-fatal */
       }
@@ -127,6 +156,16 @@ export class FcmService {
 
     // Reset the loader so a subsequent user's `initForUser` starts fresh.
     this.messagingLoader = null;
+  }
+
+  /** A clicked push asks the open tab to show its page (see firebase-messaging-sw.js). */
+  private openLinksFromWorker(): void {
+    if (this.listeningToWorker || !('serviceWorker' in navigator)) return;
+    this.listeningToWorker = true;
+    navigator.serviceWorker.addEventListener('message', ({ data }) => {
+      const link = data?.type === 'fintrackr-open-link' ? safeDeepLink(data.link) : null;
+      if (link) void this.router.navigateByUrl(link);
+    });
   }
 
   /** Cached lazy import of firebase/messaging (or null if the module can't load). */

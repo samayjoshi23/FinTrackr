@@ -102,6 +102,7 @@ export class NewBudget {
   }
 
   async onCreate() {
+    if (this.saving()) return; // a second tap while the first is still saving
     const account = this.selectedAccount();
     if (!account) {
       this.notifier.error('No account selected.');
@@ -142,7 +143,7 @@ export class NewBudget {
       await this.reportsService
         .rebuildCurrentAndFutureReports()
         .catch((e) => console.warn('Report rebuild after budget plan change failed', e));
-      this.router.navigateByUrl('/user/budgets', { replaceUrl: true });
+      await this.router.navigateByUrl('/user/budgets', { replaceUrl: true });
     } catch (e) {
       console.error(e);
       this.notifier.error('Could not save budget.');

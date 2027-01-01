@@ -8,6 +8,7 @@ import { Modal } from '../modal/modal';
 import { ConfirmPrompt } from '../confirm-prompt/confirm-prompt';
 import { SignedAmountPipe } from '../../pipes/signed-amount.pipe';
 import { TransactionsService } from '../../../features/transactions/transactions.service';
+import { transactionIcon } from '../../../features/transactions/transaction-icon';
 import { AccountsService } from '../../../features/accounts/accounts.service';
 import { ReportsService } from '../../../features/reports/reports.service';
 import { NotifierService } from '../notifier/notifier.service';
@@ -94,15 +95,7 @@ export class TransactionDetailModal {
     return `User ${paidByUid.slice(-4)}`;
   }
 
-  protected iconFor(t: TransactionRecord): string {
-    if (t.icon) return t.icon;
-    const c = (t.category ?? '').toLowerCase();
-    if (c.includes('food') || c.includes('dining')) return 'utensils';
-    if (c.includes('transport') || c.includes('travel')) return 'car-side';
-    if (c.includes('bill') || c.includes('electric')) return 'notes';
-    if (c.includes('entertain') || c.includes('stream')) return 'entertainment';
-    return 'wallet';
-  }
+  protected readonly iconFor = transactionIcon;
 
   protected sourceLabel(t: TransactionRecord): string {
     const s = t.source?.trim();
@@ -122,35 +115,21 @@ export class TransactionDetailModal {
   }
 
   async onEditSave(tx: TransactionRecord): Promise<void> {
+    if (this.saving()) return; // a second tap while the first is still saving
     const newAmount = this.editAmountValue();
     if (newAmount == null || newAmount <= 0) {
       this.notifier.error('Enter a valid amount greater than 0.');
       return;
     }
 
-    const oldAmount = tx.amount ?? 0;
     this.saving.set(true);
     try {
-      await this.transactionsService.updateTransaction(tx.uid, {
-        accountId: tx.accountId,
-        amount: newAmount,
-        description: tx.description,
-        category: tx.category,
-        type: tx.type,
-      });
-
-      // Reverse old balance effect then apply new amount
-      const reverseType = tx.type === 'income' ? 'expense' : 'income';
-      await this.accountsService.adjustBalanceForTransaction(
-        tx.accountId,
-        oldAmount,
-        reverseType as 'income' | 'expense',
-      );
-      await this.accountsService.adjustBalanceForTransaction(
-        tx.accountId,
-        newAmount,
-        tx.type as 'income' | 'expense',
-      );
+      if (!(await this.transactionsService.changeAmount(tx, newAmount))) {
+        this.editMode.set(false);
+        this.editAmountValue.set(null);
+        this.closeAlreadyDeleted();
+        return;
+      }
 
       await this.reportsService.applyTransactionDelta({
         kind: 'update',
@@ -179,21 +158,16 @@ export class TransactionDetailModal {
   }
 
   async onDeleteConfirmed(agreed: boolean): Promise<void> {
-    if (!agreed) return;
+    if (!agreed || this.deleting()) return;
     const tx = this.transaction();
     if (!tx) return;
 
     this.deleting.set(true);
     try {
-      await this.transactionsService.deleteTransaction(tx.uid);
-
-      // Reverse the transaction's effect on the account balance
-      const reverseType = tx.type === 'income' ? 'expense' : 'income';
-      await this.accountsService.adjustBalanceForTransaction(
-        tx.accountId,
-        tx.amount ?? 0,
-        reverseType as 'income' | 'expense',
-      );
+      if (!(await this.transactionsService.deleteAndRefund(tx))) {
+        this.closeAlreadyDeleted();
+        return;
+      }
 
       // Remove the deleted transaction's contribution from its month's report
       await this.reportsService.applyTransactionDelta({ kind: 'delete', tx });
@@ -207,6 +181,13 @@ export class TransactionDetailModal {
       this.deletePromptOpen.set(false);
       this.deleting.set(false);
     }
+  }
+
+  /** Someone else deleted it first: the balance is already right, just drop it from the page. */
+  private closeAlreadyDeleted(): void {
+    this.transactionUpdated.emit({ transaction: null, action: RecordAction.DELETE });
+    this.open.set(false);
+    this.notifier.show('This transaction was already deleted.');
   }
 
   goToLinkedObject(tx: import('../../models/transaction.model').TransactionRecord): void {
@@ -228,7 +209,7 @@ export class TransactionDetailModal {
   }
 
   isLinkedToRecurring(tx: import('../../models/transaction.model').TransactionRecord): boolean {
-    return !!(tx.linkedObject?.type === 'recurring' || tx.linkedObject?.recordId);
+    return !this.isLinkedToGroup(tx) && !!tx.linkedObject?.recordId;
   }
 
   isLinkedToGroup(tx: import('../../models/transaction.model').TransactionRecord): boolean {

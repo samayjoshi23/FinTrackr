@@ -234,6 +234,7 @@ export class AddGroupTransaction {
   // ── Submit ───────────────────────────────────────────────────────────────
 
   async onSubmit(form: NgForm) {
+    if (this.saving()) return; // a second tap while the first is still saving
     if (this.formType() === 'expense') {
       await this.submitExpense(form);
     } else {

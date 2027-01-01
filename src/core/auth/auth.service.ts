@@ -23,6 +23,8 @@ import {
 } from '@angular/fire/auth';
 import { Firestore, doc, getDoc, serverTimestamp, setDoc } from '@angular/fire/firestore';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { BiometricLockService } from '../services/biometric-lock.service';
+import { FirestoreCacheService } from '../offline/firestore-cache.service';
 import { SyncService } from '../offline/sync.service';
 import { FcmService } from '../../features/notifications/fcm.service';
 import { NotificationService } from '../../features/notifications/notification.service';
@@ -81,6 +83,8 @@ export class AuthService {
   private readonly groupExpensesService = inject(GroupExpensesService);
   private readonly groupSettlementsService = inject(GroupSettlementsService);
   private readonly usersLookup = inject(UsersLookupService);
+  private readonly biometricLock = inject(BiometricLockService);
+  private readonly firestoreCache = inject(FirestoreCacheService);
   private readonly notificationPrefs = inject(NotificationPreferencesService);
 
   readonly user$ = user(this.auth);
@@ -285,7 +289,7 @@ export class AuthService {
    *   2. signOut — clears the Firebase Auth persistence layer.
    *   3. Finally block runs regardless: purge IndexedDB, in-memory signals,
    *      localStorage keys, and the SW's dynamic Firestore cache.
-   *   4. Navigate to /login.
+   *   4. Delete Firestore's own offline cache, then load /login as a fresh page.
    */
   async logout() {
     const uid = this.auth.currentUser?.uid ?? null;
@@ -320,7 +324,11 @@ export class AuthService {
 
       await purgeServiceWorkerFirestoreCache();
 
-      await this.router.navigateByUrl('/login', { replaceUrl: true });
+      this.biometricLock.forget();
+
+      // Last, because Firestore can't be used again until the page reloads.
+      await this.firestoreCache.clear();
+      this.firestoreCache.restartAt('/login');
     }
   }
 

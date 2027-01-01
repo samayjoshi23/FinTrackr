@@ -5,6 +5,7 @@ import { Icon } from '../../../shared/components/icon/icon';
 import { quickActions } from '../types';
 import { AccountsService } from '../../accounts/accounts.service';
 import { TransactionsService } from '../../transactions/transactions.service';
+import { transactionIcon } from '../../transactions/transaction-icon';
 import { ReportsService } from '../../reports/reports.service';
 import { Account } from '../../../shared/models/account.model';
 import { CategoryBreakdownEntry, MonthlyReport } from '../../../shared/models/report.model';
@@ -12,6 +13,7 @@ import { Router } from '@angular/router';
 import { TransactionRecord } from '../../../shared/models/transaction.model';
 import { budgetUsageBarClass } from '../../../shared/utils/budget-usage-color';
 import { TransactionDetailModal } from '../../../shared/components/transaction-detail-modal/transaction-detail-modal';
+import { InstallBanner } from '../../../shared/components/install-banner/install-banner';
 import { SignedAmountPipe } from '../../../shared/pipes/signed-amount.pipe';
 import { RecordAction, RecordActionType } from '../../../shared/enums/recordActions.enum';
 import { NotificationService } from '../../../features/notifications/notification.service';
@@ -20,11 +22,12 @@ import { PrivacyPreferencesService } from '../../../core/services/privacy-prefer
 
 @Component({
   selector: 'app-dashboard',
-  imports: [CommonModule, Icon, TransactionDetailModal, SignedAmountPipe],
+  imports: [CommonModule, Icon, TransactionDetailModal, SignedAmountPipe, InstallBanner],
   templateUrl: './dashboard.html',
   styleUrl: './dashboard.css',
 })
 export class Dashboard {
+  protected readonly iconFor = transactionIcon;
   private readonly accountsService = inject(AccountsService);
   private readonly transactionsService = inject(TransactionsService);
   private readonly reportsService = inject(ReportsService);

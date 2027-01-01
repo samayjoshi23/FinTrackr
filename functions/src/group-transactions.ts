@@ -3,13 +3,12 @@
  *
  * recordGroupSettlement — records an income transaction for the creditor when a debtor settles,
  *                         updates the creditor's monthly report, and notifies them.
- * recordTransactionForUser — generic callable to create a transaction under any user's account
- *                            via Admin SDK (bypasses client-side auth restrictions).
  * notifyGroupExpense    — notifies group members when a new expense is added.
  */
 
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
-import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { formatMoney } from './format-money';
 import { createNotification } from './notification-trigger';
 import { recomputeMonthlyReportForAccount } from './monthly-report-sync';
 
@@ -59,59 +58,6 @@ function requireFiniteAmount(amount: unknown): number {
 }
 
 // ─── Shared helpers ───────────────────────────────────────────────────────────
-
-async function getAccountForUser(db: FirebaseFirestore.Firestore, userId: string): Promise<{
-  id: string;
-  currency: string;
-} | null> {
-  // The account doc stores the owner as `ownerId`; `uid` is the doc's own id,
-  // so querying by uid never matches and silently drops the write.
-  const snap = await db
-    .collection('accounts')
-    .where('ownerId', '==', userId)
-    .limit(1)
-    .get();
-  if (snap.empty) return null;
-  const d = snap.docs[0];
-  return { id: d.id, currency: String(d.data()['currency'] ?? 'INR') };
-}
-
-async function createTransactionForUser(
-  db: FirebaseFirestore.Firestore,
-  payload: {
-    accountId: string;
-    amount: number;
-    description: string;
-    category: string;
-    type: 'income' | 'expense';
-    source: string;
-    paidBy: string;
-    linkedObject?: {
-      type: string;
-      id: string;
-      recordId: string;
-    };
-    date: string;
-  },
-): Promise<string> {
-  const doc = {
-    accountId: payload.accountId,
-    amount: payload.amount,
-    description: payload.description,
-    category: payload.category,
-    type: payload.type,
-    source: payload.source,
-    paidBy: payload.paidBy,
-    icon: null,
-    date: payload.date,
-    linkedObject: payload.linkedObject ?? null,
-    isRecurring: false,
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  };
-  const ref = await db.collection(TRANSACTIONS_COLLECTION).add(doc);
-  return ref.id;
-}
 
 function todayDateString(): string {
   const now = new Date();
@@ -167,77 +113,100 @@ export const recordGroupSettlement = onCall(async (request) => {
   }
   // 2. Both parties must be active members of the group.
   await requireGroupMembership(db, groupId, callerUid, creditorId);
-  // 3. The settlement record must exist under the group with matching parties
-  //    and amount — prevents forging arbitrary transfers.
-  const settlementSnap = await db
-    .collection('groups').doc(groupId)
-    .collection('settlements').doc(settlementId)
-    .get();
-  if (!settlementSnap.exists) {
-    throw new HttpsError('not-found', 'Settlement record not found.');
-  }
-  const settlement = settlementSnap.data() ?? {};
-  if (
-    settlement['fromId'] !== debtorId ||
-    settlement['toId'] !== creditorId ||
-    Math.abs(Number(settlement['amount'] ?? 0) - amount) > AMOUNT_TOLERANCE
-  ) {
-    throw new HttpsError('invalid-argument', 'Settlement payload does not match the stored record.');
-  }
-
   // Find the creditor's primary account (owner is stored as `ownerId`).
   const accountSnap = await db
     .collection('accounts')
     .where('ownerId', '==', creditorId)
     .limit(1)
     .get();
+  const creditorAccountId = accountSnap.empty ? null : accountSnap.docs[0].id;
+  const day = todayDateString();
 
-  if (accountSnap.empty) {
+  // 3. Credit each settlement once. The check, the transaction, the balance and the
+  //    `recordedAt` marker commit together, so repeated or parallel calls can't credit again.
+  //    Clients can't change `recordedAt` after creation, and settlements can't be deleted.
+  const settlementRef = db
+    .collection('groups').doc(groupId)
+    .collection('settlements').doc(settlementId);
+  const recorded = await db.runTransaction(async (tx) => {
+    const settlementSnap = await tx.get(settlementRef);
+    if (!settlementSnap.exists) {
+      throw new HttpsError('not-found', 'Settlement record not found.');
+    }
+    const settlement = settlementSnap.data() ?? {};
+    // The record must match the call — prevents forging arbitrary transfers.
+    if (
+      settlement['fromId'] !== debtorId ||
+      settlement['toId'] !== creditorId ||
+      Math.abs(Number(settlement['amount'] ?? 0) - amount) > AMOUNT_TOLERANCE
+    ) {
+      throw new HttpsError('invalid-argument', 'Settlement payload does not match the stored record.');
+    }
+    if (settlement['recordedAt']) return false;
+
+    if (creditorAccountId) {
+      // Settlements credited before `recordedAt` existed are recognised by their transaction.
+      const earlier = await tx.get(
+        db
+          .collection(TRANSACTIONS_COLLECTION)
+          .where('accountId', '==', creditorAccountId)
+          .where('linkedObject.recordId', '==', settlementId)
+          .limit(1),
+      );
+      if (!earlier.empty) {
+        tx.update(settlementRef, { recordedAt: FieldValue.serverTimestamp() });
+        return null;
+      }
+
+      tx.set(db.collection(TRANSACTIONS_COLLECTION).doc(), {
+        accountId: creditorAccountId,
+        amount,
+        description: description || `Settlement from ${debtorName}`,
+        category: category || 'Other',
+        type: 'income',
+        source: source || 'UPI',
+        // Authoritative: callerUid === debtorId was verified above.
+        paidBy: callerUid,
+        icon: null,
+        date: day,
+        linkedObject: { type: 'group-settlement', id: groupId, recordId: settlementId },
+        isRecurring: false,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.update(db.collection('accounts').doc(creditorAccountId), {
+        balance: FieldValue.increment(amount),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    tx.update(settlementRef, { recordedAt: FieldValue.serverTimestamp() });
+    return true;
+  });
+  if (recorded === null) return { ok: true, alreadyRecorded: true };
+
+  // Also on a repeated call, in case the first one stopped before this; it is only kept once.
+  const notify = () =>
+    notifySettlement(
+      creditorId, debtorName, amount, description, groupId, settlementId, data.currency,
+    );
+  if (!recorded) {
+    await notify();
+    return { ok: true, alreadyRecorded: true };
+  }
+  if (!creditorAccountId) {
     // Creditor has no account yet — skip but still notify
-    await notifySettlement(creditorId, debtorName, amount, description, groupId, data.currency);
+    await notify();
     return { ok: true, skippedTransaction: true };
   }
 
-  const creditorAccountDoc = accountSnap.docs[0];
-  const creditorAccountId = creditorAccountDoc.id;
-
-  const linkedObject = {
-    type: 'group-settlement',
-    id: groupId,
-    recordId: settlementId,
-  };
-
-  // Create income transaction for creditor — `paidBy` is the debtor
-  // (authoritative: we already verified callerUid === debtorId above).
-  await createTransactionForUser(db, {
-    accountId: creditorAccountId,
-    amount,
-    description: description || `Settlement from ${debtorName}`,
-    category: category || 'Other',
-    type: 'income',
-    source: source || 'UPI',
-    paidBy: callerUid,
-    linkedObject,
-    date: todayDateString(),
-  });
-
-  // Update creditor's account balance (+amount for income)
-  await db
-    .collection('accounts')
-    .doc(creditorAccountId)
-    .update({
-      balance: FieldValue.increment(amount),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-
   // Recompute creditor's monthly report
-  const currentMonth = todayDateString().slice(0, 7); // 'YYYY-MM'
+  const currentMonth = day.slice(0, 7); // 'YYYY-MM'
   await recomputeMonthlyReportForAccount(creditorAccountId, creditorId, currentMonth).catch((e) =>
     console.error('report recompute failed', e),
   );
 
   // Notify creditor
-  await notifySettlement(creditorId, debtorName, amount, description, groupId, data.currency);
+  await notify();
 
   return { ok: true };
 });
@@ -248,13 +217,10 @@ async function notifySettlement(
   amount: number,
   description: string,
   groupId: string,
+  settlementId: string,
   currency?: string,
 ): Promise<void> {
-  const formatted = new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: currency || 'INR',
-    maximumFractionDigits: 2,
-  }).format(amount);
+  const formatted = formatMoney(amount, currency);
 
   await createNotification(creditorId, {
     type: 'SETTLEMENT_DONE',
@@ -273,160 +239,21 @@ async function notifySettlement(
     category: 'group',
     source: 'social',
     priority: 'high',
-  });
+  }, `settlement-${settlementId}`);
 }
-
-// ─── recordTransactionForUser ─────────────────────────────────────────────────
-
-interface RecordTransactionPayload {
-  targetUid: string;
-  accountId?: string;
-  amount: number;
-  description: string;
-  category: string;
-  type: 'income' | 'expense';
-  source: string;
-  paidBy: string;
-  linkedObject?: {
-    type: string;
-    id: string;
-    recordId: string;
-  };
-  updateReport?: boolean;
-}
-
-/**
- * Cross-user transaction write via Admin SDK.
- *
- * Used ONLY when a group flow needs to post a transaction into another user's
- * account (e.g. the group creator settling on behalf of a member — Case 2 of
- * the settlement flow). Same-user writes must go direct to Firestore under
- * that user's rules.
- *
- * Guards:
- *   1. Caller must be authenticated.
- *   2. Payload MUST reference a real group entity via `linkedObject`
- *      (`group-expense` or `group-settlement`). No orphaned cross-user writes.
- *   3. Caller AND target must both be active members of the referenced group.
- *   4. The linked source doc must exist and its stored amount must match the
- *      call's amount (within a rounding tolerance).
- *   5. `paidBy` is derived from the auth token — client-supplied values are
- *      ignored so audit attribution can never be forged.
- */
-export const recordTransactionForUser = onCall(async (request) => {
-  if (!request.auth?.uid) {
-    throw new HttpsError('unauthenticated', 'Sign in required.');
-  }
-  const callerUid = request.auth.uid;
-
-  const data = request.data as RecordTransactionPayload;
-  const { targetUid, description, category, type, source, linkedObject, updateReport } = data;
-
-  if (!targetUid || !type) {
-    throw new HttpsError('invalid-argument', 'targetUid and type are required.');
-  }
-  if (type !== 'income' && type !== 'expense') {
-    throw new HttpsError('invalid-argument', "type must be 'income' or 'expense'.");
-  }
-  const amount = requireFiniteAmount(data.amount);
-
-  // ─── Authorization ──────────────────────────────────────────────────────
-  // Every legitimate cross-user write ties back to a group expense or
-  // settlement; require the linkedObject up front so the call has an
-  // authoritative source doc we can re-read and verify against.
-  if (
-    !linkedObject ||
-    (linkedObject.type !== 'group-expense' && linkedObject.type !== 'group-settlement') ||
-    !linkedObject.id ||
-    !linkedObject.recordId
-  ) {
-    throw new HttpsError(
-      'invalid-argument',
-      'linkedObject must reference a group-expense or group-settlement.',
-    );
-  }
-
-  const db = getFirestore();
-  const groupId = linkedObject.id;
-
-  // Caller and target must both be members of the referenced group.
-  await requireGroupMembership(db, groupId, callerUid, targetUid);
-
-  // Verify the source doc exists and its amount matches — prevents a caller
-  // picking any real record id and inflating the transaction amount.
-  const sourceRef =
-    linkedObject.type === 'group-expense'
-      ? db.collection('groups').doc(groupId).collection('expenses').doc(linkedObject.recordId)
-      : db.collection('groups').doc(groupId).collection('settlements').doc(linkedObject.recordId);
-  const sourceSnap = await sourceRef.get();
-  if (!sourceSnap.exists) {
-    throw new HttpsError('not-found', 'Linked record not found under this group.');
-  }
-  if (Math.abs(Number(sourceSnap.data()?.['amount'] ?? 0) - amount) > AMOUNT_TOLERANCE) {
-    throw new HttpsError('invalid-argument', 'Amount does not match the linked record.');
-  }
-
-  // Resolve account: prefer provided accountId, else find primary for targetUid
-  let accountId = data.accountId ?? '';
-  if (!accountId) {
-    const acct = await getAccountForUser(db, targetUid);
-    if (!acct) {
-      throw new HttpsError('not-found', `No account found for user ${targetUid}.`);
-    }
-    accountId = acct.id;
-  }
-
-  await createTransactionForUser(db, {
-    accountId,
-    amount,
-    description,
-    category,
-    type,
-    source,
-    // paidBy is always the authenticated caller — never trust the client.
-    paidBy: callerUid,
-    linkedObject,
-    date: todayDateString(),
-  });
-
-  // Update balance
-  const balanceDelta = type === 'income' ? amount : -amount;
-  await db
-    .collection('accounts')
-    .doc(accountId)
-    .update({
-      balance: FieldValue.increment(balanceDelta),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-
-  // Optionally recompute monthly report
-  if (updateReport) {
-    const currentMonth = todayDateString().slice(0, 7);
-    await recomputeMonthlyReportForAccount(accountId, targetUid, currentMonth).catch((e) =>
-      console.error('report recompute failed', e),
-    );
-  }
-
-  return { ok: true };
-});
 
 // ─── notifyGroupExpense ───────────────────────────────────────────────────────
 
 interface NotifyGroupExpensePayload {
   groupId: string;
   expenseId: string;
-  description: string;
-  amount: number;
-  paidByName: string;
-  /** @deprecated — no longer trusted; recipients are derived server-side. */
-  memberIds?: string[];
+  // Older clients also send the description, amount and names; those come from the record.
 }
 
 /**
  * Sends a notification to all group members (except the caller) about a new
- * expense. `memberIds` from the payload is IGNORED — recipients come from the
- * group doc server-side, so a caller cannot spam arbitrary uids with push
- * notifications.
+ * expense, once per expense. The text comes from the saved expense and the recipients from
+ * the group, so a caller can't send made-up notifications or reach people outside it.
  */
 export const notifyGroupExpense = onCall(async (request) => {
   if (!request.auth?.uid) {
@@ -435,9 +262,9 @@ export const notifyGroupExpense = onCall(async (request) => {
   const callerUid = request.auth.uid;
 
   const data = request.data as NotifyGroupExpensePayload;
-  const { groupId, expenseId, description, amount, paidByName } = data;
+  const { groupId, expenseId } = data;
 
-  if (!groupId) {
+  if (!groupId || !expenseId) {
     return { ok: true, skipped: true };
   }
 
@@ -464,18 +291,23 @@ export const notifyGroupExpense = onCall(async (request) => {
     return { ok: true, skipped: true };
   }
 
-  const formatted = new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: (groupData['currency'] as string) || 'INR',
-    maximumFractionDigits: 2,
-  }).format(amount);
+  const expenseSnap = await groupSnap.ref.collection('expenses').doc(expenseId).get();
+  const expense = expenseSnap.data();
+  if (!expense || expense['createdBy'] !== callerUid) {
+    throw new HttpsError('not-found', 'Expense not found.');
+  }
+  const amount = Number(expense['amount'] ?? 0);
+  const formatted = formatMoney(amount, groupData['currency']);
+  // The person who added it, who need not be the one who paid.
+  const caller = (await db.doc(`users/${callerUid}`).get()).data();
+  const addedBy = String(caller?.['displayName'] || 'Someone');
 
   await Promise.allSettled(
     recipients.map((uid) =>
       createNotification(uid, {
         type: 'PAYMENT_REQUEST',
         title: 'New group expense',
-        body: `${paidByName} added "${description}" for ${formatted}.`,
+        body: `${addedBy} added "${expense['description'] ?? 'an expense'}" for ${formatted}.`,
         senderId: callerUid,
         receiverId: uid,
         accountId: null,
@@ -489,7 +321,7 @@ export const notifyGroupExpense = onCall(async (request) => {
         category: 'group',
         source: 'social',
         priority: 'normal',
-      }),
+      }, `group-expense-${expenseId}`),
     ),
   );
 

@@ -3,7 +3,8 @@ import { NgxIndexedDBService } from 'ngx-indexed-db';
 import { firstValueFrom } from 'rxjs';
 import { IndexedDbRecoveryService } from './indexed-db-recovery.service';
 
-const DATE_FIELDS = ['createdAt', 'updatedAt', 'dueDate', 'lastPaymentDate', 'nextPaymentDate', 'readAt'];
+/** Fields typed as `Date`. A goal's `dueDate` is a 'YYYY-MM-DD' string, so it isn't one. */
+const DATE_FIELDS = ['createdAt', 'updatedAt', 'lastPaymentDate', 'nextPaymentDate', 'readAt'];
 
 /**
  * Thin, **fault-tolerant** wrapper over IndexedDB.

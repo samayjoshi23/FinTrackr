@@ -47,9 +47,9 @@
           </div>
 
           <div class="flex justify-between items-center gap-0.5 min-w-0 flex-1">
-            <div class="flex justify-between flex-col">
-              <div class="flex flex-col">
-                <div class="flex gap-2 items-center">
+            <div class="flex justify-between flex-col min-w-0">
+              <div class="flex flex-col min-w-0">
+                <div class="flex gap-2 items-center min-w-0">
                   <p class="text-sm font-semibold title-font truncate">
                     {{ rec.description || 'Recurring payment' }}
                   </p>
@@ -66,7 +66,7 @@
                 }
               </p>
             </div>
-            <div class="flex flex-col gap-1 items-end">
+            <div class="flex flex-col gap-1 items-end shrink-0">
               <p
                 class="text-md font-bold"
                 [class]="rec.type === 'income' ? 'text-income' : 'text-expense'"

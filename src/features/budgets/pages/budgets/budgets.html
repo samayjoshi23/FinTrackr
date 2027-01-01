@@ -275,6 +275,7 @@
 <!-- Delete budget confirmation -->
 <app-confirm-prompt
   [(open)]="deletePromptOpen"
+  [(isLoading)]="deleting"
   title="Remove category budget?"
   [message]="
     'Remove the ' +

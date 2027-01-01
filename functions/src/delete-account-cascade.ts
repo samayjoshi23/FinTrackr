@@ -16,7 +16,7 @@
 
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore } from 'firebase-admin/firestore';
-import { createNotification } from './notification-trigger';
+import { closeInvites, createNotification } from './notification-trigger';
 
 const BATCH_SIZE = 500;
 
@@ -35,6 +35,46 @@ async function deleteQueryDocs(
     snap = await query.limit(BATCH_SIZE).get();
   }
   return deleted;
+}
+
+/**
+ * Tells everyone who had joined a shared account that its owner is deleting it, and closes
+ * invites nobody can accept any more. Returns how many people were told.
+ */
+export async function notifyAccountDeleted(
+  accountId: string,
+  account: FirebaseFirestore.DocumentData,
+): Promise<number> {
+  const ownerId = String(account['ownerId'] ?? '');
+  const accountName = String(account['name'] ?? 'an account');
+  const ids = (key: string) =>
+    Array.from(new Set((account[key] ?? []) as string[])).filter((uid) => uid && uid !== ownerId);
+  const active = ids('activeMemberIds');
+
+  await Promise.allSettled([
+    ...ids('memberIds').map((uid) => closeInvites(uid, 'ACCOUNT_INVITE', accountId)),
+    ...active.map((uid) =>
+      createNotification(
+        uid,
+        {
+          type: 'ACCOUNT_DELETED',
+          title: 'Account removed',
+          body: `The account "${accountName}" you were a member of was deleted by its owner.`,
+          senderId: ownerId,
+          receiverId: uid,
+          accountId: null,
+          entityType: 'account',
+          entityId: accountId,
+          actionData: { deepLink: '/user/settings', accountName },
+          category: 'account',
+          source: 'system',
+          priority: 'normal',
+        },
+        `account-deleted-${accountId}`,
+      ),
+    ),
+  ]);
+  return active.length;
 }
 
 interface DeleteAccountCascadePayload {
@@ -69,44 +109,12 @@ export const deleteAccountCascade = onCall(
       );
     }
 
-    const accountName = String(accountData['name'] ?? 'an account');
-    // Notify every active member EXCEPT the owner (they initiated the delete).
-    const activeMemberIds: string[] = Array.isArray(accountData['activeMemberIds'])
-      ? (accountData['activeMemberIds'] as string[])
-      : [];
-    const notifyTargets = Array.from(new Set(activeMemberIds)).filter(
-      (uid) => uid && uid !== callerUid,
-    );
-
     // ── 2. Notify members BEFORE any deletion — after the account doc is
     //       gone, `createNotification` still works (it writes under
     //       users/{uid}/notifications), but this ordering keeps the push
     //       meaningful ("account X was deleted") and gives the trigger the
     //       most complete state to work with.
-    console.log(
-      `[deleteAccountCascade] Notifying ${notifyTargets.length} member(s) about deletion of account ${accountId}`,
-    );
-    await Promise.allSettled(
-      notifyTargets.map((uid) =>
-        createNotification(uid, {
-          type: 'ACCOUNT_DELETED',
-          title: 'Account removed',
-          body: `The account "${accountName}" you were a member of was deleted by its owner.`,
-          senderId: callerUid,
-          receiverId: uid,
-          accountId: null,
-          entityType: 'account',
-          entityId: accountId,
-          actionData: {
-            deepLink: '/user/settings',
-            accountName,
-          },
-          category: 'account',
-          source: 'system',
-          priority: 'normal',
-        }),
-      ),
-    );
+    const notified = await notifyAccountDeleted(accountId, accountData);
 
     // ── 3. Cascade delete all data scoped to this account. Order among these
     //       doesn't matter (they're independent collections) but they all
@@ -164,7 +172,7 @@ export const deleteAccountCascade = onCall(
 
     return {
       ok: true,
-      notified: notifyTargets.length,
+      notified,
       deleted: {
         transactions: transactionsDeleted,
         recurring: recurringDeleted,

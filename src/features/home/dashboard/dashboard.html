@@ -3,12 +3,12 @@
   <header class="flex flex-col gap-3">
     <div class="flex items-center justify-between">
       <!-- Greeting -->
-      <div class="flex flex-col gap-1">
-        <p class="text-xs text-secondary capitalize">{{ greetingMessage() }}</p>
+      <div class="flex flex-col gap-1 min-w-0">
+        <p class="text-xs text-secondary capitalize truncate">{{ greetingMessage() }}</p>
         <p class="text-xl title-font font-medium">FinTrackr</p>
       </div>
-      <!-- Profile Picture -->
-      <div class="flex items-center gap-2">
+      <!-- Notifications + account chip -->
+      <div class="flex items-center gap-2 shrink-0">
         <div
           class="relative h-9 w-9 rounded-full bg-secondary-light flex items-center justify-center cursor-pointer border-0 p-0 shrink-0 hover:opacity-90 transition-opacity"
           (click)="goToNotifications()"
@@ -25,23 +25,30 @@
           }
         </div>
         <div
-          class="relative"
+          class="relative flex items-center gap-2 h-9 rounded-full bg-secondary-light cursor-pointer select-none hover:opacity-90 transition-opacity"
+          role="button"
+          tabindex="0"
+          aria-label="Profile and account"
+          (keydown.enter)="goToProfile()"
           (pointerdown)="onAvatarPointerDown()"
           (pointerup)="onAvatarPointerUp()"
           (pointerleave)="onAvatarPointerLeave()"
           (contextmenu)="$event.preventDefault()"
         >
+          @if (selectedAccount(); as account) {
+            <span class="pl-3 max-w-28 md:max-w-48 truncate text-sm title-font">{{ account.name }}</span>
+          }
           @if (userPhotoURL()) {
             <img
               [src]="userPhotoURL()"
               alt="Profile"
-              class="h-9 w-9 rounded-full object-cover cursor-pointer hover:opacity-90 transition-opacity select-none"
+              class="h-9 w-9 shrink-0 rounded-full object-cover"
               referrerpolicy="no-referrer"
               draggable="false"
             />
           } @else {
             <div
-              class="h-9 w-9 rounded-full bg-primary-light flex items-center justify-center text-xs font-medium uppercase title-font text-primary cursor-pointer hover:opacity-90 transition-opacity select-none"
+              class="h-9 w-9 shrink-0 rounded-full bg-primary-light flex items-center justify-center text-xs font-medium uppercase title-font text-primary"
             >
               {{ userInitials() }}
             </div>
@@ -191,6 +198,8 @@
     </div>
   </header>
 
+  <app-install-banner />
+
   <!-- Quick Actions -->
   <div class="flex flex-col gap-3 mb-3">
     <p class="text-sm title-font font-medium">Quick Actions</p>
@@ -238,14 +247,14 @@
             (keydown.enter)="openTransactionDetail(transaction)"
             (keydown.space)="$event.preventDefault(); openTransactionDetail(transaction)"
           >
-            <div class="flex items-center gap-4">
-              <ico [name]="transaction.icon ?? ''" size="md" class="text-secondary"></ico>
-              <div class="flex flex-col">
+            <div class="flex items-center gap-4 min-w-0 flex-1">
+              <ico [name]="iconFor(transaction)" size="md" class="text-secondary shrink-0"></ico>
+              <div class="flex flex-col min-w-0">
                 <p class="text-sm flex items-center gap-2">
                   @if (transaction.linkedObject?.type === 'recurring') {
                     <ico name="arrow-refresh" class="text-violet-500" size="sm"></ico>
                   }
-                  {{ transaction.description }}
+                  <span class="truncate">{{ transaction.description }}</span>
                 </p>
                 <p class="text-xs text-secondary">
                   {{ transaction.source }} · {{ (transaction.date || transaction.createdAt) | date: 'dd MMM, yyyy' }}
@@ -253,7 +262,7 @@
               </div>
             </div>
             <p
-              class="text-sm title-font font-medium text-right {{
+              class="text-sm title-font font-medium text-right shrink-0 {{
                 transaction.type === 'income' ? 'text-green-500' : 'text-red-400'
               }}"
             >

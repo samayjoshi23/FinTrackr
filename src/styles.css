@@ -241,3 +241,9 @@ router-outlet + * > * > *:nth-child(n + 6) {
   gap: 1.25rem;
   background-color: var(--color-bg);
 }
+
+/* The virtual scroller sizes its rows to their longest text, which pushed amounts off narrow
+   screens. Keep rows as wide as the list so long text can truncate. */
+.cdk-virtual-scroll-orientation-vertical > .cdk-virtual-scroll-content-wrapper {
+  max-width: 100%;
+}

@@ -36,11 +36,16 @@ import { AccountsService } from '../accounts/accounts.service';
 import { date, docCalendarDate } from '../../core/date';
 import { asFirestoreDate, isTombstone, mapTransactionDoc } from './transaction-mapper';
 import { TransactionSyncService } from './transaction-sync.service';
+import {
+  balanceEffect,
+  TOMBSTONE_TTL_DAYS,
+  TransactionBalanceRemote,
+  TransactionChange,
+} from './transaction-balance-remote';
+import { MOVES_BALANCE_KEY } from '../../core/offline/sync-queue.model';
 
 const TRANSACTIONS_COLLECTION = 'transactions';
 const RECURRING_TRANSACTIONS_COLLECTION = 'recurring-transactions';
-/** Soft-deleted docs carry `purgeAt`; a Firestore TTL policy on it may hard-delete them. */
-const TOMBSTONE_TTL_DAYS = 30;
 /** Cap on how long a page waits for the network before serving what's cached. */
 const NETWORK_WAIT_MS = 8_000;
 
@@ -63,6 +68,7 @@ export class TransactionsService {
   private readonly accountsService = inject(AccountsService);
   private readonly network = inject(NetworkService);
   private readonly txSync = inject(TransactionSyncService);
+  private readonly balanceRemote = inject(TransactionBalanceRemote);
 
   /**
    * Reactive transactions for the currently selected account. Re-hydrated whenever
@@ -72,6 +78,7 @@ export class TransactionsService {
    * OR simply subscribe and let the effect keep them in sync.
    */
   private readonly _myTransactions = signal<TransactionRecord[]>([]);
+  readonly myTransactions = this._myTransactions.asReadonly();
 
   constructor() {
     effect(() => {
@@ -236,6 +243,120 @@ export class TransactionsService {
     );
   }
 
+  /** Delete a transaction and undo its effect on the balance. `false`: it was already gone. */
+  deleteAndRefund(tx: TransactionRecord): Promise<boolean> {
+    return this.changeWithBalance(tx, { kind: 'delete' });
+  }
+
+  /** Change the amount and move the balance by the difference. `false`: it was already gone. */
+  changeAmount(tx: TransactionRecord, amount: number): Promise<boolean> {
+    return this.changeWithBalance(tx, { kind: 'amount', amount });
+  }
+
+  private async changeWithBalance(
+    tx: TransactionRecord,
+    change: TransactionChange,
+  ): Promise<boolean> {
+    const store = 'transactions';
+    const unconfirmed =
+      (await this.idbCache.getByKey<TransactionRecord>(store, tx.uid))?._pendingSync === true;
+
+    if (this.network.isOnline() && !(await this.offlineCrud.isCreateQueued(store, tx.uid))) {
+      try {
+        const result = await this.offlineCrud.runRemote(store, tx.uid, () =>
+          this.balanceRemote.apply(tx.uid, change),
+        );
+        if (result.outcome === 'applied') {
+          await this.applyChangeLocally(tx.uid, change, false);
+          await this.accountsService.adoptServerBalance(result.accountId, result.balance);
+          return true;
+        }
+        if (result.outcome === 'deleted' || !unconfirmed) {
+          await this.offlineCrud.dropLocalRow(store, tx.uid);
+          return false;
+        }
+        // Never reached the server: handled below like any other unsaved transaction.
+        return await this.changeUnsaved(tx, change);
+      } catch (e) {
+        // Safe to repeat even if it did get through: the next attempt re-reads the server.
+        console.warn('Transaction change not confirmed, queued for retry', e);
+      }
+    }
+
+    if (await this.offlineCrud.isCreateQueued(store, tx.uid)) {
+      return this.changeUnsaved(tx, change);
+    }
+    await this.applyChangeLocally(tx.uid, change, true);
+    await this.offlineCrud.queueChange({
+      storeName: store,
+      operation: change.kind === 'delete' ? 'delete' : 'update',
+      docId: tx.uid,
+      payload: {
+        ...(change.kind === 'amount' ? { amount: change.amount } : {}),
+        [MOVES_BALANCE_KEY]: true,
+      },
+    });
+    await this.accountsService.previewQueuedBalance(tx.accountId, this.deltaFor(tx, change));
+    return true;
+  }
+
+  /**
+   * The server doesn't have this transaction yet. Its create and its balance change are queued
+   * as separate entries, so the change has to be queued the same way to cancel them out.
+   */
+  private async changeUnsaved(tx: TransactionRecord, change: TransactionChange): Promise<boolean> {
+    if (change.kind === 'delete') {
+      await this.deleteTransaction(tx.uid);
+    } else {
+      await this.updateTransaction(tx.uid, {
+        amount: change.amount,
+      } as unknown as TransactionCreateInput);
+    }
+    const delta = this.deltaFor(tx, change);
+    if (delta !== 0) {
+      await this.accountsService.adjustBalanceForTransaction(
+        tx.accountId,
+        Math.abs(delta),
+        delta > 0 ? 'income' : 'expense',
+      );
+    }
+    return true;
+  }
+
+  private deltaFor(tx: TransactionRecord, change: TransactionChange): number {
+    const after = change.kind === 'delete' ? 0 : balanceEffect(tx.type, change.amount);
+    return after - balanceEffect(tx.type, tx.amount);
+  }
+
+  private async applyChangeLocally(
+    transactionId: string,
+    change: TransactionChange,
+    pending: boolean,
+  ): Promise<void> {
+    if (change.kind === 'delete') {
+      await this.offlineCrud.dropLocalRow('transactions', transactionId);
+      return;
+    }
+    await this.offlineCrud.patchLocalRow<TransactionRecord>('transactions', transactionId, () => ({
+      amount: change.amount,
+      updatedAt: new Date(),
+      _pendingSync: pending,
+    }));
+  }
+
+  /** Sync worker: a delete or amount change queued together with its balance change. */
+  async applyPendingChangeWithBalance(
+    transactionId: string,
+    change: TransactionChange,
+  ): Promise<void> {
+    const result = await this.balanceRemote.apply(transactionId, change);
+    if (result.outcome === 'applied') {
+      await this.applyChangeLocally(transactionId, change, false);
+    } else {
+      await this.offlineCrud.dropLocalRow('transactions', transactionId);
+    }
+  }
+
   /**
    * Soft delete: stamps `deletedAt` (+ `updatedAt`) instead of removing the doc, so the
    * deletion reaches other devices through their `updatedAt` delta sync. `purgeAt` lets
@@ -269,11 +390,12 @@ export class TransactionsService {
       icon: data.icon ?? null,
       type: data.type,
       ...(data.source !== undefined ? { source: data.source?.trim() ?? '' } : {}),
+      ...(data.linkedObject != null ? { linkedObject: data.linkedObject } : {}),
       ...(data.linkedObject?.type !== undefined ? { isRecurring: data.linkedObject.type === 'recurring' } : {}),
       ...(data.linkedObject?.recordId != null
         ? { recurringTransactionId: data.linkedObject.recordId }
         : {}),
-      date: day,
+      date: data.date ?? day,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -501,12 +623,8 @@ export class TransactionsService {
 
   async deleteRecurringTransaction(recurringId: string): Promise<void> {
     await this.offlineCrud.remove('recurring-transactions', recurringId, async () => {
-      const ref = doc(this.firestore, `${RECURRING_TRANSACTIONS_COLLECTION}/${recurringId}`);
-      const existing = await getDoc(ref);
-      if (!existing.exists() || existing.id !== recurringId) {
-        throw new Error('Recurring schedule not found or access denied.');
-      }
-      await deleteDoc(ref);
+      // No pre-read: the rules enforce access, and refuse reading one that is already gone.
+      await deleteDoc(doc(this.firestore, `${RECURRING_TRANSACTIONS_COLLECTION}/${recurringId}`));
     });
   }
 

@@ -327,7 +327,7 @@
           @for (hit of usersLookup.directoryUsers(); track hit.uid) {
             <button
               type="button"
-              class="card rounded-xl p-3 flex items-center gap-3 text-left disabled:opacity-60"
+              class="card rounded-xl p-3 flex items-center gap-3 text-left text-[var(--color-text)]! disabled:opacity-60"
               [disabled]="memberBusy()"
               (click)="pickNewMember(hit)"
             >
@@ -426,6 +426,7 @@
     [(open)]="txDetailOpen"
     [transaction]="selectedTransaction()"
     [currency]="account()?.currency ?? 'INR'"
+    (transactionUpdated)="onTransactionUpdated($event)"
   />
 
   <app-modal

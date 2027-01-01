@@ -84,6 +84,7 @@
 <!-- Delete confirmation -->
 <app-confirm-prompt
   [(open)]="deletePromptOpen"
+  [(isLoading)]="deleting"
   title="Delete goal?"
   [message]="'Delete \'' + (deletingGoal()?.name ?? '') + '\'? This action cannot be undone.'"
   icon="trash"

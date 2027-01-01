@@ -24,6 +24,7 @@ import { OfflineCrudService } from '../../core/offline/offline-crud.service';
 import { IndexedDbCacheService } from '../../core/offline/indexed-db-cache.service';
 import { NetworkService } from '../../core/offline/network.service';
 import { SyncQueueService } from '../../core/offline/sync-queue.service';
+import { CategoryRenameRemote } from './category-rename-remote';
 import { AccountsService } from '../accounts/accounts.service';
 import { BudgetsService } from '../budgets/budgets.service';
 import { date, docCalendarDate } from '../../core/date';
@@ -40,6 +41,7 @@ export class CategoriesService {
   private readonly syncQueue = inject(SyncQueueService);
   private readonly accountsService = inject(AccountsService);
   private readonly budgetsService = inject(BudgetsService);
+  private readonly renameRemote = inject(CategoryRenameRemote);
 
   /**
    * Retained for source-compatibility with the many call sites that used to invalidate
@@ -82,7 +84,8 @@ export class CategoriesService {
       },
       { indexName: 'accountId', value: accountId },
     );
-    return [...rows, this.syntheticOtherCategory(accountId)];
+    const hasOther = rows.some((c) => c.name.trim().toLowerCase() === 'other');
+    return hasOther ? rows : [...rows, this.syntheticOtherCategory(accountId)];
   }
 
   /** Fallback bucket for uncategorized transactions — appended per call, never cached. */
@@ -185,6 +188,12 @@ export class CategoriesService {
       patchRecord['description'] = (patch.description ?? '').trim();
     if (patch.icon !== undefined) patchRecord['icon'] = (patch.icon ?? 'tags').trim() || 'tags';
 
+    const newName = patchRecord['name'] as string | undefined;
+    if (newName && newName !== cached.name) {
+      await this.renameCategory(cached, { ...patchRecord, name: newName });
+      return;
+    }
+
     await this.offlineCrud.update<Category>(
       'categories',
       categoryId,
@@ -206,15 +215,42 @@ export class CategoriesService {
     this.clearSessionCache();
   }
 
+  /**
+   * Transactions and schedules store the category's NAME, so a rename has to move them too.
+   * That needs the server (older history isn't on this device) and no unsent changes, which
+   * could still carry the old name.
+   */
+  canRenameNow(): boolean {
+    return this.network.isOnline() && this.network.pendingSyncCount() === 0;
+  }
+
+  private async renameCategory(
+    category: Category,
+    patch: Record<string, unknown> & { name: string },
+  ): Promise<void> {
+    if (!this.canRenameNow()) throw new Error('Renaming a category needs a connection.');
+    const { accountId, uid, name: oldName } = category;
+    await this.renameRemote.rename(accountId, uid, oldName, patch);
+
+    for (const store of ['transactions', 'recurring-transactions']) {
+      const rows = await this.idbCache.getAllByIndex<{ category?: string }>(
+        store,
+        'accountId',
+        accountId,
+      );
+      await this.idbCache.putAll(
+        store,
+        rows
+          .filter((r) => r.category === oldName)
+          .map((r) => ({ ...r, category: patch.name })),
+      );
+    }
+    await this.offlineCrud.patchLocalRow<Category>('categories', uid, () => patch);
+  }
+
   async deleteCategory(categoryId: string): Promise<void> {
     await this.offlineCrud.remove('categories', categoryId, async () => {
-      const uid = this.requireUid();
-      const categoryRef = doc(this.firestore, `${CATEGORIES_COLLECTION}/${categoryId}`);
-      const existing = await getDoc(categoryRef);
-      if (!existing.exists() || existing.data()['ownerId'] !== uid) {
-        throw new Error('Category not found or access denied.');
-      }
-      await deleteDoc(categoryRef);
+      await this.applyPendingCategoryDelete(categoryId);
     });
     this.clearSessionCache();
     // Strip any budget line still pointing at this categoryId so the current
@@ -223,6 +259,14 @@ export class CategoriesService {
     await this.budgetsService.removeCategoryFromPlan(categoryId).catch((e) => {
       console.warn('Failed to clean deleted category out of the budget plan', e);
     });
+  }
+
+  /**
+   * The server side of a delete; also run by the sync worker for one made offline.
+   * No pre-read: the rules enforce access, and refuse reading one that is already gone.
+   */
+  async applyPendingCategoryDelete(categoryId: string): Promise<void> {
+    await deleteDoc(doc(this.firestore, `${CATEGORIES_COLLECTION}/${categoryId}`));
   }
 
   /** Direct Firestore read bypassing offline layer (used internally after create). */

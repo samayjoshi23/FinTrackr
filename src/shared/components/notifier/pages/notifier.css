@@ -1,4 +1,6 @@
+/* Clears the bottom navigation (3.5rem) and its raised Add button. */
 .notifier-container {
+  --notifier-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
   position: fixed;
   z-index: 3000;
   display: flex;
@@ -87,7 +89,7 @@
 }
 
 .notifier-container.bottom-right {
-  bottom: 1rem;
+  bottom: var(--notifier-bottom);
   right: 1rem;
   top: auto;
   left: auto;
@@ -95,7 +97,7 @@
 }
 
 .notifier-container.bottom-left {
-  bottom: 1rem;
+  bottom: var(--notifier-bottom);
   left: 1rem;
   top: auto;
   right: auto;
@@ -103,7 +105,7 @@
 }
 
 .notifier-container.bottom-center {
-  bottom: 1rem;
+  bottom: var(--notifier-bottom);
   left: 50%;
   top: auto;
   right: auto;

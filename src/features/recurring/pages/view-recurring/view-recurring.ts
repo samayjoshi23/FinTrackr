@@ -81,7 +81,7 @@ export class ViewRecurring {
   }
 
   async onStopConfirmed(agreed: boolean): Promise<void> {
-    if (!agreed) return;
+    if (!agreed || this.acting()) return;
     this.acting.set(true);
     try {
       await this.transactionsService.stopRecurringTransaction(this.recurringId);
@@ -92,6 +92,7 @@ export class ViewRecurring {
       this.notifier.error('Could not stop recurring schedule.');
     } finally {
       this.acting.set(false);
+      this.stopPromptOpen.set(false);
     }
   }
 
@@ -100,7 +101,7 @@ export class ViewRecurring {
   }
 
   async onDeleteConfirmed(agreed: boolean): Promise<void> {
-    if (!agreed) return;
+    if (!agreed || this.acting()) return;
     this.acting.set(true);
     try {
       await this.transactionsService.deleteRecurringTransaction(this.recurringId);
@@ -111,6 +112,7 @@ export class ViewRecurring {
       this.notifier.error('Could not delete recurring schedule.');
     } finally {
       this.acting.set(false);
+      this.deletePromptOpen.set(false);
     }
   }
 }

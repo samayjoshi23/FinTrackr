@@ -53,7 +53,9 @@
                 </p>
               </div>
               <div>
-                <p class="text-xs uppercase tracking-wide text-secondary">Saved</p>
+                <p class="text-xs uppercase tracking-wide text-secondary">
+                  {{ m.savings < 0 ? 'Shortfall' : 'Saved' }}
+                </p>
                 <p
                   class="text-xs font-semibold title-font"
                   [class.text-income]="m.savings >= 0"

@@ -20,6 +20,7 @@ import {
 } from '../../shared/models/group.model';
 import { OfflineCrudService, PostSyncCallable } from '../../core/offline/offline-crud.service';
 import { IndexedDbCacheService } from '../../core/offline/indexed-db-cache.service';
+import { asFirestoreDate } from '../transactions/transaction-mapper';
 
 const STORE = 'group-expenses';
 
@@ -27,7 +28,8 @@ function expensesPath(groupId: string) {
   return `groups/${groupId}/expenses`;
 }
 
-function toExpense(id: string, data: GroupExpenseDocument): GroupExpense {
+/** Accepts Firestore timestamps and, for a row just created here, plain dates. */
+export function toExpense(id: string, data: GroupExpenseDocument): GroupExpense {
   return {
     id,
     groupId: data.groupId,
@@ -40,8 +42,9 @@ function toExpense(id: string, data: GroupExpenseDocument): GroupExpense {
     paidByNames: data.paidByNames,
     splits: data.splits ?? [],
     date: data.date,
-    createdAt: data.createdAt ? (data.createdAt as unknown as { toDate(): Date }).toDate() : null,
-    updatedAt: data.updatedAt ? (data.updatedAt as unknown as { toDate(): Date }).toDate() : null,
+    createdBy: data.createdBy,
+    createdAt: asFirestoreDate(data.createdAt),
+    updatedAt: asFirestoreDate(data.updatedAt),
   };
 }
 

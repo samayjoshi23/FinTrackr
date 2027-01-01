@@ -18,8 +18,6 @@ import {
   RecurringTransactionDocument,
   BudgetDocument,
   GoalDocument,
-  AccountMember,
-  MemberStatus,
 } from './types';
 import {
   istDateKey,
@@ -29,6 +27,7 @@ import {
   istPreviousMonthKey,
   isLastDayOfMonthIST,
 } from './time-ist';
+import { formatMoney } from './format-money';
 import { recomputeMonthlyReportForAccount } from './monthly-report-sync';
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -69,66 +68,33 @@ export const scheduledDailyNotifications = onSchedule(
       const accountName = String(account['name'] ?? 'your account');
       const recipients = getRecipientUserIds(account, ownerId);
 
-      await processRecurringForAccount(
-        db,
-        accountId,
-        accountName,
-        ownerId,
-        recipients,
-        endTs,
-        dateKey,
+      await isolated(`recurring for account ${accountId}`, () =>
+        processRecurringForAccount(db, accountId, accountName, ownerId, recipients, endTs, dateKey),
       );
 
       if (isLastDayOfMonthIST(now)) {
-        await processMonthEndForAccount(
-          db,
-          accountId,
-          accountName,
-          ownerId,
-          recipients,
-          dateKey,
+        await isolated(`month end for account ${accountId}`, () =>
+          processMonthEndForAccount(db, accountId, accountName, ownerId, recipients, dateKey),
         );
       }
     }
   },
 );
 
-function normalizeMembers(raw: unknown): AccountMember[] {
-  if (!Array.isArray(raw)) return [];
-  if (raw.length && typeof raw[0] === 'string') {
-    return (raw as string[]).map((memberId) => ({
-      memberId,
-      memberDisplayName: '',
-      status: 'invited' as MemberStatus,
-      isJoined: false,
-      isActive: false,
-    }));
-  }
-  return (raw as Record<string, unknown>[]).map((m) => {
-    const isJoined = Boolean(m['isJoined']);
-    const isActive = Boolean(m['isActive']);
-    const raw = m['status'];
-    const status: MemberStatus =
-      raw === 'invited' || raw === 'active' || raw === 'inactive' ? raw : isJoined ? 'active' : 'invited';
-    return {
-      memberId: String(m['memberId'] ?? ''),
-      memberDisplayName: String(m['memberDisplayName'] ?? ''),
-      status,
-      isJoined,
-      isActive,
-    };
-  });
-}
-
-/** Owner + members who have joined and are active. */
+/** Owner + members who have joined. `activeMemberIds` is server-written, unlike `members`. */
 function getRecipientUserIds(account: FirebaseFirestore.DocumentData, ownerId: string): string[] {
-  const ids = new Set<string>([ownerId]);
-  for (const m of normalizeMembers(account['members'])) {
-    if (m.memberId && m.status === 'active') ids.add(m.memberId);
-  }
-  return [...ids];
+  const active = account['activeMemberIds'];
+  return [...new Set<string>([ownerId, ...(Array.isArray(active) ? active.map(String) : [])])];
 }
 
+/** Runs one unit of work so that its failure can't stop the accounts and schedules after it. */
+async function isolated(label: string, work: () => Promise<void>): Promise<void> {
+  try {
+    await work();
+  } catch (e) {
+    console.error(`scheduledDailyNotifications: ${label} failed`, e);
+  }
+}
 
 async function markerExists(db: FirebaseFirestore.Firestore, userId: string, markerId: string): Promise<boolean> {
   const snap = await db.doc(`users/${userId}/cron-markers/${markerId}`).get();
@@ -160,119 +126,154 @@ async function processRecurringForAccount(
     .where('nextPaymentDate', '<', endTs)
     .get();
 
+  if (recurringSnap.empty) return;
+  const currency = await getAccountCurrency(db, accountId);
+
   for (const rdoc of recurringSnap.docs) {
-    const rec = rdoc.data() as RecurringTransactionDocument;
-    const recurringId = rdoc.id;
+    await isolated(`schedule ${rdoc.id}`, () =>
+      (rdoc.data() as RecurringTransactionDocument).isAutoPay
+        ? chargeAutoPay(db, rdoc.ref, accountId, accountName, ownerId, recipients, currency, endTs, dateKey)
+        : remindDue(db, rdoc, accountId, accountName, recipients, currency, dateKey),
+    );
+  }
+}
 
-    if (rec.isAutoPay) {
-      const markerBase = `${dateKey}-AUTOPAY-${recurringId}`;
-      if (await markerExists(db, ownerId, markerBase)) continue;
-      await setMarker(db, ownerId, markerBase);
+/**
+ * Records one auto-payment. The transaction, the balance and the schedule's next date commit
+ * together, so a later failure (report, notification) can never make tomorrow's run charge again.
+ */
+async function chargeAutoPay(
+  db: FirebaseFirestore.Firestore,
+  ref: FirebaseFirestore.DocumentReference,
+  accountId: string,
+  accountName: string,
+  ownerId: string,
+  recipients: string[],
+  currency: string,
+  endTs: Timestamp,
+  dateKey: string,
+): Promise<void> {
+  const txRef = db.collection('transactions').doc();
+  const paidAt = new Date(`${dateKey}T12:00:00+05:30`);
 
-      const txRef = db.collection('transactions').doc();
-      const amount = Number(rec.amount ?? 0);
-      const type = String(rec.type ?? 'expense');
-      const day = dateKey;
+  const rec = await db.runTransaction(async (tx) => {
+    const current = (await tx.get(ref)).data() as RecurringTransactionDocument | undefined;
+    const due = current?.nextPaymentDate as Timestamp | null | undefined;
+    // Paid, paused or deleted since the query ran.
+    if (!current?.isActive || !due || due.toMillis() >= endTs.toMillis()) return null;
 
-      await txRef.set({
+    const amount = Number(current.amount);
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('invalid amount');
+    const type = String(current.type ?? 'expense');
+
+    tx.set(txRef, {
+      accountId,
+      amount,
+      description: String(current.description ?? ''),
+      category: String(current.category ?? ''),
+      icon: current.icon ?? null,
+      type,
+      source: current.source ?? 'Recurring',
+      isRecurring: true,
+      recurringFrequency: current.recurringFrequency ?? null,
+      recurringTransactionId: ref.id,
+      // The client links transactions to their source entity via `linkedObject`
+      // (recurring symbol on the card, "linked transactions" on the schedule page
+      // all key off this). Write it so auto-generated transactions are recognized.
+      linkedObject: { type: 'recurring', id: ref.id, recordId: ref.id },
+      date: dateKey,
+      paidBy: 'Auto-pay',
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.update(db.doc(`accounts/${accountId}`), {
+      balance: FieldValue.increment(type === 'income' ? amount : -amount),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    // Advance to the first occurrence strictly on/after tomorrow. For an
+    // overdue schedule this realigns it to the future in a single run (one
+    // transaction recorded, not one per missed period per day).
+    tx.update(ref, {
+      lastPaymentDate: Timestamp.fromDate(paidAt),
+      nextPaymentDate: Timestamp.fromDate(
+        computeNextPaymentDate(due.toDate(), current.recurringFrequency ?? null, endTs.toDate()),
+      ),
+      transactionId: txRef.id,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return current;
+  });
+  if (!rec) return;
+
+  await isolated(`report for account ${accountId}`, () =>
+    recomputeMonthlyReportForAccount(accountId, ownerId, istMonthKey(paidAt)),
+  );
+
+  const amount = Number(rec.amount);
+  for (const uid of recipients) {
+    await isolated(`auto-pay notice for schedule ${ref.id}`, () =>
+      createNotification(uid, {
+        type: 'RECURRING_AUTOPAID',
+        title: 'Payment processed',
+        body: `${formatMoney(amount, currency, 0)} was deducted from ${accountName} for ${rec.description || 'a recurring payment'}.`,
+        senderId: null,
+        receiverId: uid,
         accountId,
-        amount,
-        description: String(rec.description ?? ''),
-        category: String(rec.category ?? ''),
-        icon: rec.icon ?? null,
-        type,
-        source: rec.source ?? 'Recurring',
-        isRecurring: true,
-        recurringFrequency: rec.recurringFrequency ?? null,
-        recurringTransactionId: recurringId,
-        // The client links transactions to their source entity via `linkedObject`
-        // (recurring symbol on the card, "linked transactions" on the schedule page
-        // all key off this). Write it so auto-generated transactions are recognized.
-        linkedObject: { type: 'recurring', id: recurringId, recordId: recurringId },
-        date: day,
-        paidBy: 'Auto-pay',
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+        entityType: 'transaction',
+        entityId: txRef.id,
+        actionData: {
+          amount,
+          deepLink: `/user/transactions/list`,
+          accountName,
+        },
+        category: 'recurring',
+        subtitle: 'Auto-pay',
+        source: 'scheduled',
+        priority: 'normal',
+      }),
+    );
+  }
+}
 
-      const delta = type === 'income' ? amount : -amount;
-      await db.doc(`accounts/${accountId}`).update({
-        balance: FieldValue.increment(delta),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+async function remindDue(
+  db: FirebaseFirestore.Firestore,
+  rdoc: FirebaseFirestore.QueryDocumentSnapshot,
+  accountId: string,
+  accountName: string,
+  recipients: string[],
+  currency: string,
+  dateKey: string,
+): Promise<void> {
+  const rec = rdoc.data() as RecurringTransactionDocument;
+  const recurringId = rdoc.id;
+  const amtLabel = formatMoney(Number(rec.amount ?? 0), currency, 0);
 
-      const monthKey = istMonthKey(new Date(`${day}T12:00:00+05:30`));
-      await recomputeMonthlyReportForAccount(accountId, ownerId, monthKey);
+  for (const uid of recipients) {
+    const markerId = `${dateKey}-REC_DUE-${recurringId}-recv-${uid}`;
+    if (await markerExists(db, uid, markerId)) continue;
+    await setMarker(db, uid, markerId);
 
-      const currency = await getAccountCurrency(db, accountId);
-      const amtLabel = formatAmount(amount, currency);
-      for (const uid of recipients) {
-        await createNotification(uid, {
-          type: 'RECURRING_AUTOPAID',
-          title: 'Payment processed',
-          body: `${amtLabel} was deducted from ${accountName} for ${rec.description || 'a recurring payment'}.`,
-          senderId: null,
-          receiverId: uid,
-          accountId,
-          entityType: 'transaction',
-          entityId: txRef.id,
-          actionData: {
-            amount,
-            deepLink: `/user/transactions/list`,
-            accountName,
-          },
-          category: 'recurring',
-          subtitle: 'Auto-pay',
-          source: 'scheduled',
-          priority: 'normal',
-        });
-      }
-
-      // Advance to the first occurrence strictly on/after tomorrow. For an
-      // overdue schedule this realigns it to the future in a single run (one
-      // transaction recorded, not one per missed period per day).
-      const next = computeNextPaymentDate(
-        (rec.nextPaymentDate as Timestamp).toDate(),
-        rec.recurringFrequency ?? null,
-        endTs.toDate(),
-      );
-      await rdoc.ref.update({
-        lastPaymentDate: Timestamp.fromDate(new Date(`${day}T12:00:00+05:30`)),
-        nextPaymentDate: Timestamp.fromDate(next),
-        transactionId: txRef.id,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    } else {
-      for (const uid of recipients) {
-        const markerId = `${dateKey}-REC_DUE-${recurringId}-recv-${uid}`;
-        if (await markerExists(db, uid, markerId)) continue;
-        await setMarker(db, uid, markerId);
-
-        const currency = await getAccountCurrency(db, accountId);
-        const amtLabel = formatAmount(Number(rec.amount ?? 0), currency);
-        await createNotification(uid, {
-          type: 'RECURRING_DUE',
-          title: 'Payment due today',
-          body: `${amtLabel} is due today for ${rec.description || 'a recurring payment'} on ${accountName}.`,
-          senderId: null,
-          receiverId: uid,
-          accountId,
-          entityType: 'recurring-transaction',
-          entityId: recurringId,
-          actionData: {
-            amount: rec.amount,
-            deepLink: `/user/transactions/add?recurringId=${encodeURIComponent(recurringId)}`,
-            actions: ['MARK_PAID'],
-            recurringId,
-            accountName,
-          },
-          category: 'recurring',
-          subtitle: 'Tap Mark paid when you have paid',
-          source: 'scheduled',
-          priority: 'high',
-        });
-      }
-    }
+    await createNotification(uid, {
+      type: 'RECURRING_DUE',
+      title: 'Payment due today',
+      body: `${amtLabel} is due today for ${rec.description || 'a recurring payment'} on ${accountName}.`,
+      senderId: null,
+      receiverId: uid,
+      accountId,
+      entityType: 'recurring-transaction',
+      entityId: recurringId,
+      actionData: {
+        amount: rec.amount,
+        deepLink: `/user/transactions/add?recurringId=${encodeURIComponent(recurringId)}`,
+        actions: ['MARK_PAID'],
+        recurringId,
+        accountName,
+      },
+      category: 'recurring',
+      subtitle: 'Tap Mark paid when you have paid',
+      source: 'scheduled',
+      priority: 'high',
+    });
   }
 }
 
@@ -421,8 +422,8 @@ async function checkBudgets(
       type: notifType,
       title: isExceeded ? `Budget exceeded: ${budget.category}` : `Budget warning: ${budget.category}`,
       body: isExceeded
-        ? `You have spent ${formatAmount(spent, currency)} — ${percent - 100}% over your ${formatAmount(limit, currency)} ${budget.category} budget.`
-        : `You have used ${percent}% of your ${formatAmount(limit, currency)} ${budget.category} budget.`,
+        ? `You have spent ${formatMoney(spent, currency, 0)} — ${percent - 100}% over your ${formatMoney(limit, currency, 0)} ${budget.category} budget.`
+        : `You have used ${percent}% of your ${formatMoney(limit, currency, 0)} ${budget.category} budget.`,
       senderId: null,
       receiverId: userId,
       accountId: budget.accountId,
@@ -482,7 +483,7 @@ async function checkGoals(db: FirebaseFirestore.Firestore, userId: string, dateK
     await createNotification(userId, {
       type: 'GOAL_ACHIEVED',
       title: 'Goal achieved!',
-      body: `You've reached your goal "${goal.name}" of ${formatAmount(target, currency)}. Congratulations!`,
+      body: `You've reached your goal "${goal.name}" of ${formatMoney(target, currency, 0)}. Congratulations!`,
       senderId: null,
       receiverId: userId,
       accountId: goal.accountId ?? null,
@@ -505,14 +506,6 @@ async function getAccountCurrency(db: FirebaseFirestore.Firestore, accountId: st
   const snap = await db.doc(`accounts/${accountId}`).get();
   const c = snap.data()?.['currency'];
   return typeof c === 'string' && c ? c : 'INR';
-}
-
-function formatAmount(amount: number, currency = 'INR'): string {
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency,
-    maximumFractionDigits: 0,
-  }).format(amount);
 }
 
 function advanceOnce(d: Date, frequency: string | null): Date {

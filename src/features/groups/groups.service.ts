@@ -147,7 +147,14 @@ export class GroupsService {
     return groups.sort((a, b) => (b.updatedAt?.getTime() ?? 0) - (a.updatedAt?.getTime() ?? 0));
   }
 
-  async createGroup(input: GroupCreateInput): Promise<Group> {
+  /**
+   * `awaitRemote` waits until the server has the group. Needed before inviting anyone: the
+   * invite function looks the group up, and would otherwise answer "Group not found".
+   */
+  async createGroup(
+    input: GroupCreateInput,
+    options?: { awaitRemote?: boolean },
+  ): Promise<Group> {
     const uid = this.requireUid();
     const indexes = deriveGroupMemberIndexes(input.members);
     const payload: Record<string, unknown> = {
@@ -179,6 +186,7 @@ export class GroupsService {
         return this.withViewer(row, uid);
       },
       payload,
+      options,
     );
   }
 

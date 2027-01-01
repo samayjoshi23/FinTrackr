@@ -76,6 +76,8 @@ export interface GroupExpenseDocument {
   paidByNames?: string[];
   splits: ExpenseSplit[];
   date: string; // 'YYYY-MM-DD'
+  /** Who added it, who need not be a payer. Missing on old records. */
+  createdBy?: string;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }

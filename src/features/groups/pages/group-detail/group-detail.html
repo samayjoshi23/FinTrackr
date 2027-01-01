@@ -295,6 +295,7 @@
     [allExpenses]="expenses()"
     [settlements]="settlements()"
     [currentUserId]="currentUserId()"
+    [groupCreatorId]="group()?.creatorId"
     (editRequested)="openEditExpense($event)"
     (deleteRequested)="requestDeleteExpense($event)"
   ></app-expense-detail-modal>

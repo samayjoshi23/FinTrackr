@@ -12,10 +12,8 @@ import {
   collection,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
 } from '@angular/fire/firestore';
-import { increment } from 'firebase/firestore';
 import { UserProfile } from 'firebase/auth';
 import {
   Account,
@@ -31,6 +29,9 @@ import { NotifierService } from '../../shared/components/notifier/notifier.servi
 import { OfflineCrudService } from '../../core/offline/offline-crud.service';
 import { IndexedDbCacheService } from '../../core/offline/indexed-db-cache.service';
 import { NetworkService } from '../../core/offline/network.service';
+import { BALANCE_DELTA_KEY } from '../../core/offline/sync-queue.model';
+import { SyncQueueService } from '../../core/offline/sync-queue.service';
+import { AccountBalanceRemote } from './account-balance-remote';
 import { date, docCalendarDate } from '../../core/date';
 
 const ACCOUNTS_COLLECTION = 'accounts';
@@ -71,6 +72,8 @@ export class AccountsService {
   private readonly cache = inject(IndexedDbCacheService);
   private readonly network = inject(NetworkService);
   private readonly functions = inject(Functions);
+  private readonly syncQueue = inject(SyncQueueService);
+  private readonly balanceRemote = inject(AccountBalanceRemote);
 
   /**
    * Reactive source of truth for the current user's accounts. Populated by
@@ -402,58 +405,99 @@ export class AccountsService {
   }
 
   /**
-   * Atomically adjusts `balance` on `accounts/{accountDocId}` for a posted transaction.
-   * Income increases balance; expense decreases. Returns the new balance after the write.
-   * When offline, applies the change optimistically to the local cache.
+   * Adds a posted transaction to `accounts/{accountDocId}.balance` (income up, expense down).
+   * For NEW transactions; deleting or editing one goes through `TransactionsService`, which
+   * moves the balance in the same step. Updates the cached row immediately, then the server. Callers must not adjust the cached balance themselves.
+   * Changes made offline (or refused by the server) go to the sync queue as a delta.
    */
   async adjustBalanceForTransaction(
     accountDocId: string,
     amount: number,
     type: 'income' | 'expense',
-  ): Promise<number> {
+  ): Promise<void> {
     const amt = Number(amount);
     if (!Number.isFinite(amt) || amt <= 0) {
       throw new Error('Invalid transaction amount.');
     }
     const delta = type === 'income' ? amt : -amt;
+    const online = this.network.isOnline();
 
-    if (this.network.isOnline()) {
+    await this.changeCachedBalance(accountDocId, (a) => ({
+      balance: (Number(a.balance) || 0) + delta,
+      updatedAt: new Date(),
+      // Keeps network reads from replacing the row until the queued delta is applied.
+      ...(online ? {} : { _pendingSync: true }),
+    }));
+
+    if (online) {
       try {
-        const ref = this.accountDocRef(accountDocId);
-        await updateDoc(ref, {
-          balance: increment(delta),
-          updatedAt: serverTimestamp(),
-        });
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-          throw new Error('Account not found after balance update.');
-        }
-        const newBalance = Number(snap.data()['balance'] ?? 0);
-        // Update cache with authoritative balance
-        const cached = await this.cache.getByKey<Account>('accounts', accountDocId);
-        if (cached) {
-          cached.balance = newBalance;
-          cached.updatedAt = new Date();
-          await this.cache.put('accounts', cached);
-        }
-        this.clearSessionCache();
-        return newBalance;
-      } catch {
-        // Fall through to offline handling
+        await this.balanceRemote.add(accountDocId, delta);
+        await this.settleCachedBalance(accountDocId, await this.balanceRemote.read(accountDocId));
+        return;
+      } catch (e) {
+        console.warn('Balance update refused, queued for retry', e);
+        await this.changeCachedBalance(accountDocId, () => ({ _pendingSync: true }));
       }
     }
+    await this.syncQueue.enqueue({
+      storeName: 'accounts',
+      operation: 'update',
+      docId: accountDocId,
+      payload: { [BALANCE_DELTA_KEY]: delta },
+      timestamp: Date.now(),
+    });
+  }
 
-    // Offline: apply optimistic balance change
-    const cached = await this.cache.getByKey<Account>('accounts', accountDocId);
-    if (cached) {
-      cached.balance = (cached.balance ?? 0) + delta;
-      cached.updatedAt = new Date();
-      cached._pendingSync = true;
-      await this.cache.put('accounts', cached);
-      this.clearSessionCache();
-      return cached.balance;
-    }
-    throw new Error('Account not found in cache.');
+  /** Show the balance the server reported after changing it itself. */
+  async adoptServerBalance(accountDocId: string, balance: number): Promise<void> {
+    await this.settleCachedBalance(accountDocId, balance);
+  }
+
+  /**
+   * Show a balance change that the sync worker will make together with its transaction. The
+   * queued zero delta changes nothing; it makes the worker re-read the balance afterwards.
+   */
+  async previewQueuedBalance(accountDocId: string, delta: number): Promise<void> {
+    await this.changeCachedBalance(accountDocId, (a) => ({
+      balance: (Number(a.balance) || 0) + delta,
+      updatedAt: new Date(),
+      _pendingSync: true,
+    }));
+    await this.syncQueue.enqueue({
+      storeName: 'accounts',
+      operation: 'update',
+      docId: accountDocId,
+      payload: { [BALANCE_DELTA_KEY]: 0 },
+      timestamp: Date.now(),
+    });
+  }
+
+  /** Sync worker: apply balance changes that were queued offline. */
+  async applyPendingBalanceDelta(accountDocId: string, delta: number): Promise<void> {
+    const balance = await this.balanceRemote.addOnServer(accountDocId, delta);
+    // Entries being processed are `in-progress`; `pending` ones are still to come.
+    const waiting = (await this.syncQueue.getAllPending()).some(
+      (e) => e.storeName === 'accounts' && e.docId === accountDocId && e.status === 'pending',
+    );
+    if (!waiting) await this.changeCachedBalance(accountDocId, () => ({ balance, _pendingSync: false }));
+  }
+
+  /** Adopt the server balance unless the row still has queued offline changes on top. */
+  private async settleCachedBalance(accountDocId: string, balance: number | null): Promise<void> {
+    if (balance === null) return;
+    await this.changeCachedBalance(accountDocId, (a) => (a._pendingSync ? {} : { balance }));
+  }
+
+  /** One cached-balance change at a time, so two quick transactions can't drop one another. */
+  private balanceChanges: Promise<unknown> = Promise.resolve();
+  private changeCachedBalance(
+    accountDocId: string,
+    patch: (a: Account) => Partial<Account>,
+  ): Promise<unknown> {
+    this.balanceChanges = this.balanceChanges.then(() =>
+      this.offlineCrud.patchLocalRow<Account>('accounts', accountDocId, patch),
+    );
+    return this.balanceChanges;
   }
 
   /** Patch fields on `accounts/{accountId}` (only keys present in `patch` are written). */
@@ -497,12 +541,6 @@ export class AccountsService {
     const accounts = await this.getAccounts(uid);
     if (accounts.length === 0) return null;
     return this.pickSelected(uid, accounts);
-  }
-
-  /** Persist an account row to the local cache (e.g. optimistic balance after a local-first save). */
-  async writeAccountToCache(account: Account): Promise<void> {
-    await this.cache.put('accounts', account);
-    this.clearSessionCache();
   }
 
   /** Get the account doc by user id (defaults to current user). */

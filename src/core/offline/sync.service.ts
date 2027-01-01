@@ -5,7 +5,7 @@ import { IndexedDbCacheService } from './indexed-db-cache.service';
 import { NotifierService } from '../../shared/components/notifier/notifier.service';
 import { SyncLoggerService } from './sync-logger.service';
 import { StorageQuotaService } from './storage-quota.service';
-import { SyncQueueEntry } from './sync-queue.model';
+import { BALANCE_DELTA_KEY, MOVES_BALANCE_KEY, SyncQueueEntry } from './sync-queue.model';
 import { consolidateQueue } from './sync-queue-consolidator';
 
 import { AccountsService } from '../../features/accounts/accounts.service';
@@ -494,10 +494,17 @@ export class SyncService {
 
     switch (entry.storeName) {
       case 'transactions':
-        await this.transactionsService.updateTransaction(
-          entry.docId,
-          entry.payload as unknown as TransactionCreateInput,
-        );
+        if (entry.payload[MOVES_BALANCE_KEY]) {
+          await this.transactionsService.applyPendingChangeWithBalance(entry.docId, {
+            kind: 'amount',
+            amount: Number(entry.payload['amount']),
+          });
+        } else {
+          await this.transactionsService.updateTransaction(
+            entry.docId,
+            entry.payload as unknown as TransactionCreateInput,
+          );
+        }
         {
           const row = await this.transactionsService.getTransaction(entry.docId);
           if (row) this.pendingReportMonths.add(this.reportsService.monthKeyForTransaction(row));
@@ -546,12 +553,16 @@ export class SyncService {
           }
         }
         break;
-      case 'accounts':
-        await this.accountsService.updateAccount(
-          entry.docId,
-          entry.payload as unknown as AccountUpdateInput,
-        );
+      case 'accounts': {
+        const { [BALANCE_DELTA_KEY]: delta, ...patch } = entry.payload;
+        if (Object.keys(patch).length > 0) {
+          await this.accountsService.updateAccount(entry.docId, patch as AccountUpdateInput);
+        }
+        if (delta !== undefined) {
+          await this.accountsService.applyPendingBalanceDelta(entry.docId, Number(delta));
+        }
         break;
+      }
       case 'recurring-transactions':
         await this.transactionsService.applyPendingRecurringUpdate(
           entry.docId,
@@ -587,7 +598,13 @@ export class SyncService {
       switch (entry.storeName) {
         case 'transactions': {
           const beforeDelete = await this.transactionsService.getTransaction(entry.docId);
-          await this.transactionsService.deleteTransaction(entry.docId);
+          if (entry.payload[MOVES_BALANCE_KEY]) {
+            await this.transactionsService.applyPendingChangeWithBalance(entry.docId, {
+              kind: 'delete',
+            });
+          } else {
+            await this.transactionsService.deleteTransaction(entry.docId);
+          }
           if (beforeDelete) {
             this.pendingReportMonths.add(this.reportsService.monthKeyForTransaction(beforeDelete));
           }
@@ -598,6 +615,12 @@ export class SyncService {
           break;
         case 'recurring-transactions':
           await this.transactionsService.applyPendingRecurringDelete(entry.docId);
+          break;
+        case 'goals':
+          await this.goalsService.applyPendingGoalDelete(entry.docId);
+          break;
+        case 'categories':
+          await this.categoriesService.applyPendingCategoryDelete(entry.docId);
           break;
         case 'groups':
           await this.groupsService.applyPendingGroupDelete(entry.docId);
