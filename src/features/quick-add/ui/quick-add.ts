@@ -22,6 +22,7 @@ import { applyAnswer, isOpen, isReady, missing, nextQuestion, Question, yesOrNo 
 import { parseSentence } from '../engine/sentence.parser';
 import { sharesOf, sharesProblem } from '../engine/sharing';
 import { DraftEntry, EntryKind, QuickAddError, RuleContext } from '../models';
+import { QuickAddEvents } from '../quick-add-events.service';
 import { QuickAddSaveService } from '../quick-add-save.service';
 import { ACCEPTED_FILES, readDocument } from '../readers/document.reader';
 import { nameKey } from '../rules/words';
@@ -83,6 +84,7 @@ export class QuickAdd {
   readonly categories = signal<Category[]>([]);
   readonly groups = signal<Group[]>([]);
   private readonly history = signal<TransactionRecord[]>([]);
+  private readonly events = inject(QuickAddEvents);
   private readonly modal = viewChild.required(Modal);
   private readonly account = signal<Account | null>(null);
   private queue: FileQueue | null = null;
@@ -409,7 +411,10 @@ export class QuickAdd {
         moveBalance: !this.isStatement() || this.balanceIncluded() === false,
         onChange: (id, patch) => this.patch(id, patch),
       });
-      if (saved) this.notifier.success(saved === 1 ? '1 transaction added.' : `${saved} transactions added.`);
+      if (saved) {
+        this.notifier.success(saved === 1 ? '1 transaction added.' : `${saved} transactions added.`);
+        this.events.saved$.next();
+      }
       if (failed) this.error.set(`${failed} not added. Tap save to try again.`);
     } finally {
       this.saving.set(false);

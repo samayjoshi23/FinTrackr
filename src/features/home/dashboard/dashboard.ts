@@ -9,7 +9,9 @@ import { transactionIcon } from '../../transactions/transaction-icon';
 import { ReportsService } from '../../reports/reports.service';
 import { Account } from '../../../shared/models/account.model';
 import { CategoryBreakdownEntry, MonthlyReport } from '../../../shared/models/report.model';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
+import { QuickAddEvents } from '../../quick-add/quick-add-events.service';
 import { TransactionRecord } from '../../../shared/models/transaction.model';
 import { budgetUsageBarClass } from '../../../shared/utils/budget-usage-color';
 import { TransactionDetailModal } from '../../../shared/components/transaction-detail-modal/transaction-detail-modal';
@@ -44,6 +46,9 @@ export class Dashboard {
     effect(() => {
       if (!this.txDetailOpen()) this.selectedTransaction.set(null);
     });
+    inject(QuickAddEvents)
+      .saved$.pipe(takeUntilDestroyed())
+      .subscribe(() => void this.initDashboard());
   }
 
   userProfile = signal<UserProfile | null>(null);

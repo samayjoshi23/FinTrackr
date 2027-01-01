@@ -6,6 +6,7 @@ import { CategoriesService } from '../../categories/categories.service';
 import { DEFAULT_CATEGORIES } from '../../categories/types';
 import { GroupsService } from '../../groups/groups.service';
 import { TransactionsService } from '../../transactions/transactions.service';
+import { QuickAddEvents } from '../quick-add-events.service';
 import { QuickAddSaveService } from '../quick-add-save.service';
 import { QuickAdd } from './quick-add';
 
@@ -63,8 +64,21 @@ describe('quick add pop-up', () => {
     expect(saveAll.mock.calls[1][1].account.id).toBe('a2');
   });
 
+  it('tells open pages once entries are saved', async () => {
+    const saved = vi.fn();
+    TestBed.inject(QuickAddEvents).saved$.subscribe(() => saved(saveAll.mock.calls.length));
+    const popup = (await open()).componentInstance;
+    popup.text.set('lunch 200');
+    await popup.readText();
+    expect(saved).not.toHaveBeenCalled();
+    await popup.save();
+    expect(saved.mock.calls).toEqual([[1]]);
+  });
+
   it('stays open when something failed', async () => {
     saveAll.mockResolvedValue({ saved: 0, failed: 1 });
+    const saved = vi.fn();
+    TestBed.inject(QuickAddEvents).saved$.subscribe(saved);
     const popup = (await open()).componentInstance;
     popup.text.set('lunch 200');
     await popup.readText();
@@ -73,5 +87,6 @@ describe('quick add pop-up', () => {
     expect(popup.open()).toBe(true);
     expect(popup.entries()).toHaveLength(1);
     expect(popup.error()).toContain('1 not added');
+    expect(saved).not.toHaveBeenCalled();
   });
 });

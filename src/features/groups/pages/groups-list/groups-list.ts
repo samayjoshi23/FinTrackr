@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { Auth } from '@angular/fire/auth';
@@ -7,6 +8,7 @@ import { Icon } from '../../../../shared/components/icon/icon';
 import { UsersSearchFilterPipe } from '../../../../shared/pipes/users-search-filter.pipe';
 import { SafePhotoUrlPipe } from '../../../../shared/pipes/safe-photo-url.pipe';
 import { AccountsService } from '../../../accounts/accounts.service';
+import { QuickAddEvents } from '../../../quick-add/quick-add-events.service';
 import { GroupsService } from '../../groups.service';
 import { GroupExpensesService } from '../../group-expenses.service';
 import { GroupSettlementsService } from '../../group-settlements.service';
@@ -108,6 +110,12 @@ export class GroupsList implements OnInit {
       .filter((g) => g.netBalance < 0)
       .reduce((s, g) => s - g.netBalance, 0),
   );
+
+  constructor() {
+    inject(QuickAddEvents)
+      .saved$.pipe(takeUntilDestroyed())
+      .subscribe(() => void this.ngOnInit());
+  }
 
   async ngOnInit(): Promise<void> {
     const uid = this.auth.currentUser?.uid ?? '';
