@@ -5,10 +5,11 @@ import { NetworkService } from '../core/offline/network.service';
 import { SyncService } from '../core/offline/sync.service';
 import { BrowserBackRedirectService } from '../core/navigation/browser-back-redirect.service';
 import { Icon } from '../shared/components/icon/icon';
+import { QuickAddLauncher } from './quick-add/ui/quick-add-launcher';
 
 @Component({
   selector: 'app-features',
-  imports: [RouterOutlet, Snackbar, Icon],
+  imports: [RouterOutlet, Snackbar, Icon, QuickAddLauncher],
   templateUrl: './features.html',
   providers: [BrowserBackRedirectService],
 })
