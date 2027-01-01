@@ -352,6 +352,8 @@ export class TransactionsService {
     const result = await this.balanceRemote.apply(transactionId, change);
     if (result.outcome === 'applied') {
       await this.applyChangeLocally(transactionId, change, false);
+      // The queued re-read of the balance may have run before this change did.
+      await this.accountsService.adoptServerBalance(result.accountId, result.balance);
     } else {
       await this.offlineCrud.dropLocalRow('transactions', transactionId);
     }

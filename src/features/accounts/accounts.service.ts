@@ -455,7 +455,8 @@ export class AccountsService {
 
   /**
    * Show a balance change that the sync worker will make together with its transaction. The
-   * queued zero delta changes nothing; it makes the worker re-read the balance afterwards.
+   * queued zero delta changes nothing; it makes the worker re-read the balance. Changes that
+   * sync after it bring the new balance themselves.
    */
   async previewQueuedBalance(accountDocId: string, delta: number): Promise<void> {
     await this.changeCachedBalance(accountDocId, (a) => ({

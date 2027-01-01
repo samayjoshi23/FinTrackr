@@ -29,12 +29,14 @@ import { TransactionSyncService } from './transaction-sync.service';
 import { TransactionsService } from './transactions.service';
 
 const lunch = { uid: 't1', accountId: 'a1', amount: 150, type: 'expense' } as TransactionRecord;
+const dinner = { ...lunch, uid: 't2', amount: 400 } as TransactionRecord;
 
 describe('deleting or editing a transaction moves the balance once', () => {
   let cache: FakeCache;
   let queue: SyncQueueEntry[];
   /** What the server holds. */
   let server: { balance: number; tx: { amount: number; deleted: boolean } | null };
+  let serverDinner: { amount: number; deleted: boolean };
   let failOnce: 'before' | 'after' | null;
   const online = signal(true);
   let service: TransactionsService;
@@ -43,47 +45,55 @@ describe('deleting or editing a transaction moves the balance once', () => {
   const account = async () => (await cache.getByKey<Account>('accounts', 'a1'))!;
   const row = () => cache.getByKey<TransactionRecord>('transactions', 't1');
 
-  async function apply(_: string, c: TransactionChange): Promise<TransactionChangeResult> {
+  async function apply(id: string, c: TransactionChange): Promise<TransactionChangeResult> {
     const fail = failOnce;
     failOnce = null;
     if (fail === 'before') throw new Error('offline');
-    if (!server.tx) return { outcome: 'missing' };
-    if (server.tx.deleted) return { outcome: 'deleted' };
+    const tx = id === dinner.uid ? serverDinner : server.tx;
+    if (!tx) return { outcome: 'missing' };
+    if (tx.deleted) return { outcome: 'deleted' };
     const after = c.kind === 'delete' ? 0 : balanceEffect('expense', c.amount);
-    server.balance += after - balanceEffect('expense', server.tx.amount);
-    if (c.kind === 'delete') server.tx.deleted = true;
-    else server.tx.amount = c.amount;
+    server.balance += after - balanceEffect('expense', tx.amount);
+    if (c.kind === 'delete') tx.deleted = true;
+    else tx.amount = c.amount;
     if (fail === 'after') throw new Error('timed out'); // it got through, we never heard back
     return { outcome: 'applied', accountId: 'a1', balance: server.balance };
   }
 
-  /** What the sync worker does with the queue. */
+  /** What the sync worker does with the queue: what fails stays in it for the next pass. */
   async function sync() {
     for (const e of consolidateQueue(queue)) {
-      for (const q of queue) if (e.sourceIds.includes(q.id)) q.status = 'in-progress';
-      if (e.storeName === 'accounts') {
-        await accounts.applyPendingBalanceDelta(e.docId!, Number(e.payload[BALANCE_DELTA_KEY]));
-      } else {
-        expect(e.payload[MOVES_BALANCE_KEY]).toBe(true);
-        await service.applyPendingChangeWithBalance(
-          e.docId!,
-          e.operation === 'delete'
-            ? { kind: 'delete' }
-            : { kind: 'amount', amount: Number(e.payload['amount']) },
-        );
+      const sources = queue.filter((q) => e.sourceIds.includes(q.id));
+      for (const q of sources) q.status = 'in-progress';
+      if (e.storeName !== 'accounts') expect(e.payload[MOVES_BALANCE_KEY]).toBe(true);
+      try {
+        if (e.storeName === 'accounts') {
+          await accounts.applyPendingBalanceDelta(e.docId!, Number(e.payload[BALANCE_DELTA_KEY]));
+        } else {
+          await service.applyPendingChangeWithBalance(
+            e.docId!,
+            e.operation === 'delete'
+              ? { kind: 'delete' }
+              : { kind: 'amount', amount: Number(e.payload['amount']) },
+          );
+        }
+        queue = queue.filter((q) => !sources.includes(q));
+      } catch {
+        for (const q of sources) q.status = 'pending';
       }
     }
-    queue = [];
   }
 
   beforeEach(async () => {
     cache = new FakeCache();
     queue = [];
     server = { balance: 9850, tx: { amount: 150, deleted: false } };
+    serverDinner = { amount: 400, deleted: false };
     failOnce = null;
     online.set(true);
     await cache.put('accounts', { id: 'a1', balance: 9850 });
     await cache.put('transactions', lunch);
+    await cache.put('transactions', dinner);
     TestBed.configureTestingModule({
       providers: [
         { provide: Auth, useValue: { currentUser: null } },
@@ -97,8 +107,14 @@ describe('deleting or editing a transaction moves the balance once', () => {
         {
           provide: SyncQueueService,
           useValue: {
+            // Later than the one before, as with a real person, however fast the test runs.
             enqueue: async (e: Partial<SyncQueueEntry>) =>
-              queue.push({ ...e, id: `q${queue.length}`, status: 'pending' } as SyncQueueEntry),
+              queue.push({
+                ...e,
+                id: `q${queue.length}`,
+                timestamp: 1000 + queue.length,
+                status: 'pending',
+              } as SyncQueueEntry),
             getAllPending: async () => queue,
             getFailedEntries: async () => [],
             pendingDeleteIdsForStore: async () => new Set(),
@@ -159,6 +175,44 @@ describe('deleting or editing a transaction moves the balance once', () => {
     await sync();
     expect(server.balance).toBe(10000);
     expect(await account()).toMatchObject({ balance: 10000, _pendingSync: false });
+  });
+
+  it('offline: shows the right balance after changes to several transactions', async () => {
+    online.set(false);
+    await service.changeAmount(lunch, 100);
+    await service.deleteAndRefund(dinner);
+    expect((await account()).balance).toBe(10300);
+
+    online.set(true);
+    await sync();
+    expect(server.balance).toBe(10300);
+    expect(await account()).toMatchObject({ balance: 10300, _pendingSync: false });
+  });
+
+  it('offline: shows the right balance when a change only gets through on the next try', async () => {
+    online.set(false);
+    await service.deleteAndRefund(lunch);
+    online.set(true);
+    failOnce = 'before';
+    await sync();
+    expect(server.balance).toBe(9850);
+    expect(queue.length).toBe(1);
+
+    await sync();
+    expect(server.balance).toBe(10000);
+    expect(await account()).toMatchObject({ balance: 10000, _pendingSync: false });
+    expect(queue).toEqual([]);
+  });
+
+  it('offline: a synced change leaves the shown balance alone while others still wait', async () => {
+    online.set(false);
+    await service.changeAmount(lunch, 100);
+    const [first] = queue;
+    await service.deleteAndRefund(dinner);
+    online.set(true);
+    await service.applyPendingChangeWithBalance(first.docId!, { kind: 'amount', amount: 100 });
+    expect(server.balance).toBe(9900);
+    expect(await account()).toMatchObject({ balance: 10300, _pendingSync: true });
   });
 
   it('offline: no refund when someone else deleted it meanwhile', async () => {
