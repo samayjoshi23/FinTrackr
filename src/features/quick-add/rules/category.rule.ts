@@ -18,7 +18,7 @@ const KEYWORDS: { fits: string[]; says: string }[] = [
   },
   {
     fits: ['food', 'dining', 'eating out', 'restaurant', 'restaurants', 'food and drinks'],
-    says: 'lunch|dinner|breakfast|brunch|snacks?|coffees?|tea|chai|meals?|tiffin|pizzas?|cokes?|cold\\s?drinks?|pepsi|burgers?|biryani|restaurant|cafe|food|juice|ice\\s?cream|sweets|khana|nashta|chaay|खाना|नाश्ता|चाय|swiggy|zomato|eternal|dominos?|domino\\s?s|mcdonald\\s?s?|kfc|starbucks|burger\\s+king|subway|pizza\\s+hut|haldiram\\s?s?|barbeque\\s+nation|chaayos|eatclub|dhaba|bakery|hotel\\s+\\p{L}+\\s+veg',
+    says: 'lunch|dinner|breakfast|brunch|snacks?|coffees?|tea|chai|meals?|tiffin|pizzas?|cokes?|cold\\s?drinks?|pepsi|burgers?|biryani|restaurant|cafe|food|juice|ice\\s?cream|samosas?|vada\\s?pav|dosas?|idlis?|maggi|momos?|popcorn|pani\\s?puri|thali|water(?!\\s+(?:bill|tax|purifier))|लंच|डिनर|समोसा|sweets|khana|nashta|chaay|खाना|नाश्ता|चाय|swiggy|zomato|eternal|dominos?|domino\\s?s|mcdonald\\s?s?|kfc|starbucks|burger\\s+king|subway|pizza\\s+hut|haldiram\\s?s?|barbeque\\s+nation|chaayos|eatclub|dhaba|bakery|hotel\\s+\\p{L}+\\s+veg',
   },
   {
     fits: ['fuel', 'petrol', 'transport', 'travel', 'car'],

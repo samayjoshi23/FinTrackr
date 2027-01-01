@@ -17,7 +17,7 @@ import { words } from '../rules/words';
 
 /** Spoken or typed text to entries. Each rule takes its part out of the sentence. */
 
-const JOINER = words('and\\s+then|and\\s+also|and|then|also|plus|aur|phir|और|फिर|तथा', 'giu');
+const JOINER = words('(?:and\\s+)?after\\s+(?:that|this)|and\\s+then|and\\s+also|uske\\s+baad|उसके\\s+बाद|and|then|also|plus|aur|phir|और|फिर|तथा', 'giu');
 
 /** Cut where a new entry starts. Every entry has its own amount, so "bread and butter 100" is one. */
 export function splitEntries(text: string): string[] {
@@ -40,6 +40,11 @@ export function splitEntries(text: string): string[] {
     }
     const nextJoined = pieces[i + 1]?.joinedBefore ?? false;
     const goesForward = pieces.slice(i + 1).some((n) => hasAmount(n.text)) && (nextJoined || !out.length);
+    // "dinner 900 and bought milk": bought for an amount of its own, which is asked for.
+    if (!carry && !goesForward && BOUGHT.test(p.text) && hasThing(out.at(-1)?.replace(/\d+/g, '') ?? '')) {
+      out.push(p.text);
+      return;
+    }
     if (carry || (goesForward && !p.joinedBefore) || !out.length) carry = text;
     else out[out.length - 1] += `${p.joinedBefore ? ' and' : ' ;'} ${p.text}`;
   });
@@ -50,22 +55,42 @@ export function splitEntries(text: string): string[] {
   return out.flatMap(cutBetweenAmounts);
 }
 
+const NOT_A_THING = words(
+  'rs|for|worth|the|and|rupees?|paid|spent|cost|costs|got|total|का|की|के|को|में|पर|से|ने|है|दिया|दिए|रुपये|रुपए|रूपये',
+  'giu',
+);
+const hasThing = (s: string) =>
+  /\p{L}{3}|\p{Script=Devanagari}{2}/u.test(takePayment(s).rest.replace(NOT_A_THING, ''));
+const BOUGHT = /^(?:(?:i|we)\s+)?(?:bought|ordered|purchased)\s+\p{L}/iu;
+/** How the entry before was paid: "lunch 200 by card | petrol 300". */
+const PAID_WITH = words(
+  '(?:(?:by|via|with|in|using|through)\\s+)?(?:my\\s+)?(?:(?:credit|debit)\\s+)?(?:card|cash|upi|g\\s?pay|google\\s?pay|phone\\s?pe|paytm|कार्ड|कैश|नकद)(?:\\s+(?:se|से))?',
+);
+/** A new sentence: "200 on cab | today I paid 150 for breakfast". */
+const NEW_START = words('(?:i|we|maine|मैंने)\\s+(?:also\\s+|then\\s+)?(?:paid|spent|bought|got|received|gave|ordered)|(?:paid|spent|bought|received)');
+
 /** Speech has no commas: "lunch 200 petrol 300" and "200 for lunch 300 for petrol". */
 function cutBetweenAmounts(text: string): string[] {
   const at = amountPositions(text);
   if (at.length < 2) return [text];
-  const hasThing = (s: string) =>
-    /\p{L}{3}/u.test(s.replace(words('rs|for|worth|the|and|rupees?|paid|spent|cost|costs|got|total', 'giu'), ''));
   const gaps = at.slice(1).map((a, i) => text.slice(at[i].end, a.start));
   if (!gaps.every(hasThing)) return [text];
 
   const thingsAfter = hasThing(text.slice(at[at.length - 1].end));
   const thingsBefore = hasThing(text.slice(0, at[0].start));
   if (thingsAfter && !thingsBefore) {
-    return at.map((a, i) => text.slice(i ? a.start : 0, at[i + 1]?.start ?? text.length).trim());
+    const cuts = gaps.map((gap, i) => {
+      const start = gap.search(new RegExp(`(?:${DATE_SLOT}.\\s*)?${NEW_START.source}`, 'iu'));
+      return start > 0 ? at[i].end + start : at[i + 1].start;
+    });
+    return at.map((_, i) => text.slice(i ? cuts[i - 1] : 0, cuts[i] ?? text.length).trim());
   }
   if (thingsBefore && !thingsAfter) {
-    return at.map((a, i) => text.slice(i ? at[i - 1].end : 0, i === at.length - 1 ? text.length : a.end).trim());
+    const cuts = gaps.map((gap, i) => {
+      const paid = gap.match(new RegExp(`^\\s*${PAID_WITH.source}`, 'iu'));
+      return at[i].end + (paid?.[0].length ?? 0);
+    });
+    return at.map((_, i) => text.slice(i ? cuts[i - 1] : 0, cuts[i] ?? text.length).trim());
   }
   return [text];
 }
@@ -170,6 +195,7 @@ function readEntry(text: string, shares: SaidShare[], lastKind: string | null, c
   }
   if (maybeSplit) {
     entry.groupId = maybeSplit.groupId;
+    entry.paidBy = maybeSplit.paidBy;
     entry.sharing = { people: null, except: [], shares: [], restEqually: false, ...maybeSplit.sharing };
     entry.confirm.unshift('split');
   }

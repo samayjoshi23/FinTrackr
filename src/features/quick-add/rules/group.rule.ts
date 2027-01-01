@@ -82,8 +82,8 @@ export function takeGroup(text: string, ctx: RuleContext, shares: Sharing['share
   return { isSplit: true, groupId, sharing, paidBy: named.paidBy, blocked, rest };
 }
 
-/** "snacks 300 to Goa trip", "500 for me and Riya": perhaps a split, so the user is asked. */
-export function findMaybeSplit(text: string, ctx: RuleContext): Pick<GroupResult, 'groupId' | 'sharing' | 'rest'> | null {
+/** "snacks 300 to Goa trip", "500 for me and Riya", "Riya paid 600 for snacks": perhaps a split, so the user is asked. */
+export function findMaybeSplit(text: string, ctx: RuleContext): Pick<GroupResult, 'groupId' | 'sharing' | 'paidBy' | 'rest'> | null {
   const named = ctx.groups.filter((g) => {
     const key = nameKey(g.name);
     if (!key) return false;
@@ -93,8 +93,9 @@ export function findMaybeSplit(text: string, ctx: RuleContext): Pick<GroupResult
     return words(`${lead}\\s+(?:my\\s+|our\\s+|the\\s+)?${name}`).test(text);
   });
   const both = text.match(words('for\\s+(?:both\\s+)?(?:me|us)\\s*(?:&|and|aur)\\s*(\\p{L}{2,})'));
-  if (named.length !== 1 && !both) return null;
+  const somebodyPaid = !!takePeople(text, ctx).paidBy;
+  if (named.length !== 1 && !both && !somebodyPaid) return null;
   const result = takeGroup(`split ${both ? text.replace(words('for(?=\\s+(?:both\\s+)?(?:me|us)\\s*(?:&|and|aur))'), 'with') : text}`, ctx);
   if (result.blocked || (both && !result.sharing.people)) return null;
-  return { groupId: result.groupId, sharing: result.sharing, rest: result.rest };
+  return { groupId: result.groupId, sharing: result.sharing, paidBy: result.paidBy, rest: result.rest };
 }

@@ -94,7 +94,7 @@ describe('saving quick-add entries', () => {
           ],
         } as unknown as Group,
       ],
-      moveBalance: true,
+      statementInBalance: false,
       onChange: (id, patch) => (entries = entries.map((e) => (e.id === id ? { ...e, ...patch } : e))),
     };
   });
@@ -116,11 +116,11 @@ describe('saving quick-add entries', () => {
     expect(log.filter((l) => l.startsWith('report'))).toHaveLength(2);
   });
 
-  it('leaves the balance alone when it already includes the entries', async () => {
-    entries = [draft({})];
-    options.moveBalance = false;
+  it('leaves the balance alone for statement entries it already includes, and only those', async () => {
+    entries = [draft({ origin: 'statement' }), draft({ origin: 'speech', amount: 7 })];
+    options.statementInBalance = true;
     await save();
-    expect(log.some((l) => l.startsWith('balance'))).toBe(false);
+    expect(log.filter((l) => l.startsWith('balance'))).toEqual(['balance expense 7']);
   });
 
   it('carries on after a failure and saves only the failed one on retry', async () => {

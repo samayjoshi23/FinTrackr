@@ -13,11 +13,11 @@ const FILLER = words(
   'i|we|have|had|has|just|was|were|am|so|please|hey|okay|ok|um|uh|also|then|add|added|record|save|enter|note|' +
     'paid|pay|paying|spent|spend|spending|bought|buy|purchased?|ordered|got|received|recieved|earned|gave|sent|transferred|credited|lost|sold|won|booked|invested|' +
     'around|about|approximately|roughly|total|cost|costs|costing|amount|' +
-    'maine|main|ne|hai|hain|tha|the|thi|ka|ki|ke|ko|liya|liye|li|le|diya|diye|di|kiya|kiye|kharida|kharidi|khareeda|kharcha?|hua|hue|mila|mile|mili|bheje|bheja|aaya|aaye|karo|kar|do|' +
-    'मैंने|ने|है|हैं|था|थे|थी|का|की|के|को|लिया|लिए|लिये|ली|दिया|दिए|दिये|दी|किया|किए|खरीदा|खरीदी|खर्चा?|हुआ|हुए|मिला|मिले|मिली|भेजे|भेजा|आया|आए|करो|कर|दो',
+    'maine|main|ne|hai|hain|tha|the|thi|ka|ki|ke|ko|liya|liye|li|le|diya|diye|di|kiya|kiye|kharida|kharidi|khareeda|kharcha?|hua|hue|mila|mile|mili|bheje|bheja|aaya|aaye|aayi|gaya|gaye|gayi|lage|laga|lagi|dalwaya|dalwayi|bharwaya|karo|kar|do|' +
+    'मैंने|ने|है|हैं|था|थे|थी|का|की|के|को|लिया|लिए|लिये|ली|दिया|दिए|दिये|दी|किया|किए|खरीदा|खरीदी|खर्चा?|हुआ|हुए|मिला|मिले|मिली|भेजे|भेजा|आया|आए|आयी|आई|गया|गए|गई|लगे|लगा|डलवाया|भरवाया|करो|कर|दो',
   'giu',
 );
-const EDGE_WORDS = '(?:for|on|of|at|in|to|by|with|from|and|a|an|the|my|our|some|me|is|it|se|mein|से|में|पर|और|aur)';
+const EDGE_WORDS = '(?:for|on|of|at|in|to|by|with|from|and|a|an|the|my|our|some|me|is|it|se|mein|pe|से|में|पर|और|aur)';
 
 function clean(s: string): string {
   let out = tidy(

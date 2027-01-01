@@ -1,132 +1,100 @@
 <app-modal
   [(open)]="open"
-  title="Quick add"
+  title="Magic Add"
+  titleIcon="ai-sparkles"
   [bodyTemplate]="body"
   [closable]="!saving()"
-  [closeOnBackdrop]="step() === 'input'"
+  [closeOnBackdrop]="!busy() && !entries().length"
   (closed)="onClosed()"
 ></app-modal>
 
-<ng-template #micButton>
-  <button
-    type="button"
-    class="h-11 w-11 shrink-0 rounded-full flex items-center justify-center {{
-      speech.listening() ? 'bg-red-600! text-white! animate-pulse' : 'button-primary'
-    }}"
-    [attr.aria-label]="speech.listening() ? 'Stop listening' : 'Speak'"
-    [attr.aria-pressed]="speech.listening()"
-    (click)="toggleMic()"
-  >
-    <ico [name]="speech.listening() ? 'stop' : 'microphone'" size="md"></ico>
-  </button>
-</ng-template>
-
-<ng-template #problem>
-  @if (error() || speech.error(); as message) {
-    <p class="mb-3 rounded-xl p-3 text-sm red-card text-[var(--color-text)]!" role="alert">{{ message }}</p>
-  }
-</ng-template>
-
 <ng-template #body>
-  <!-- On the list, messages are shown next to the box they are about. -->
-  @if (step() !== 'review' || question()) {
-    <ng-container [ngTemplateOutlet]="problem"></ng-container>
-  }
+  <div class="flex flex-col gap-3 max-h-[calc(90vh-5rem)]">
+    <textarea
+      rows="2"
+      class="resize-none shrink-0"
+      aria-label="What to add"
+      enterkeyhint="send"
+      [placeholder]="recording() ? 'Listening…' : placeholder()"
+      [ngModel]="shownText()"
+      (ngModelChange)="text.set($event)"
+      [readonly]="speech.state() !== 'off'"
+      [disabled]="busy()"
+      (keydown.enter)="onEnter($event)"
+    ></textarea>
 
-  @switch (step()) {
-    @case ('input') {
-      <div class="flex flex-col gap-3">
-        <textarea
-          rows="3"
-          class="resize-none"
-          aria-label="What to add"
-          placeholder="450 lunch, 1200 electricity by card"
-          [ngModel]="speech.listening() ? speech.heard() : text()"
-          (ngModelChange)="text.set($event)"
-          [readonly]="speech.listening()"
-        ></textarea>
+    <div class="flex shrink-0 items-center justify-between gap-3">
+      <button
+        type="button"
+        class="button-secondary h-11 w-11 rounded-full disabled:opacity-60"
+        aria-label="Start again"
+        title="Start again"
+        [disabled]="!canReset()"
+        (click)="reset()"
+      >
+        <ico name="arrow-refresh" size="md"></ico>
+      </button>
+      <button
+        type="button"
+        class="button-primary rounded-full px-5 h-11 disabled:opacity-60"
+        [disabled]="
+          busy() || speech.state() !== 'off' || (!text().trim() && (needsBalanceAnswer() || !readyCount()))
+        "
+        (click)="send()"
+      >
+        @if (saving()) {
+          <ico name="circle-notch-loader" size="sm" [spin]="true"></ico>
+          Creating…
+        } @else {
+          {{ text().trim() || !readyCount() ? 'Send' : 'Create ' + readyCount() }}
+          <ico name="paper-airplane" size="sm"></ico>
+        }
+      </button>
+    </div>
 
-        <div class="flex items-center gap-2">
-          @if (speech.supported) {
-            <ng-container [ngTemplateOutlet]="micButton"></ng-container>
-          }
-          <label
-            class="h-11 w-11 shrink-0 rounded-full button-secondary focus-within:outline-2"
-            title="Photo, PDF or CSV"
-          >
-            <ico name="camera" size="md"></ico>
-            <input
-              #files
-              type="file"
-              multiple
-              class="sr-only"
-              aria-label="Add a photo, PDF or CSV"
-              [accept]="accepted"
-              (change)="onFiles(files)"
-            />
-          </label>
-          @if (speech.supported) {
-            <select
-              class="w-auto! py-2!"
-              aria-label="Language you speak"
-              [ngModel]="language()"
-              (ngModelChange)="setLanguage($event)"
-              [disabled]="speech.listening()"
-            >
-              @for (l of languages; track l.code) {
-                <option [value]="l.code">{{ l.label }}</option>
-              }
-            </select>
-          }
-          <button
-            type="button"
-            class="button-primary rounded-xl px-5 py-3 ml-auto disabled:opacity-60"
-            [disabled]="!text().trim() || speech.listening()"
-            (click)="readText()"
-          >
-            Next
-          </button>
+    @if (error() || speech.error(); as message) {
+      <p class="shrink-0 rounded-xl p-3 text-sm red-card text-[var(--color-text)]!" role="alert">{{ message }}</p>
+    }
+
+    <div #list class="flex flex-col gap-3 overflow-y-auto" [class.min-h-32]="entries().length">
+      @if (step() === 'working') {
+        <div class="flex items-center justify-center gap-2 py-4 text-sm" role="status">
+          <ico name="circle-notch-loader" size="sm" [spin]="true"></ico>
+          {{ progress() }}
         </div>
-
+      } @else if (step() === 'password') {
+        <form class="flex flex-col gap-3" (ngSubmit)="sendPassword()">
+          <label for="qa-password" class="text-sm">
+            {{ passwordWrong() ? "That password didn't work. Try again." : 'This PDF is locked. Enter its password.' }}
+          </label>
+          <input
+            id="qa-password"
+            name="password"
+            type="password"
+            autocomplete="off"
+            [ngModel]="password()"
+            (ngModelChange)="password.set($event)"
+          />
+          <p class="text-xs text-secondary">It is only used on this device and isn't saved.</p>
+          <div class="flex gap-2">
+            <button type="button" class="button-secondary flex-1 rounded-xl py-3" (click)="cancelFiles()">Back</button>
+            <button type="submit" class="button-primary flex-1 rounded-xl py-3">Open</button>
+          </div>
+        </form>
+      } @else if (!entries().length) {
         <p class="text-xs text-secondary">
           Photos, PDFs and CSVs are read on your device.
           @if (speech.supported) {
             Your browser may send your voice to its speech service.
           }
         </p>
-      </div>
-    }
+      }
 
-    @case ('working') {
-      <div class="flex items-center justify-center gap-2 py-10 text-sm" role="status">
-        <ico name="circle-notch-loader" size="sm" [spin]="true"></ico>
-        {{ progress() }}
-      </div>
-    }
+      @if (said()) {
+        <p class="text-xs text-secondary">You said: “{{ said() }}”</p>
+      }
 
-    @case ('password') {
-      <form class="flex flex-col gap-3" (ngSubmit)="sendPassword()">
-        <label for="qa-password" class="text-sm">
-          {{ passwordWrong() ? "That password didn't work. Try again." : 'This PDF is locked. Enter its password.' }}
-        </label>
-        <input
-          id="qa-password"
-          name="password"
-          type="password"
-          autocomplete="off"
-          [ngModel]="password()"
-          (ngModelChange)="password.set($event)"
-        />
-        <p class="text-xs text-secondary">It is only used on this device and isn't saved.</p>
-        <div class="flex gap-2">
-          <button type="button" class="button-secondary flex-1 rounded-xl py-3" (click)="startAgain()">Back</button>
-          <button type="submit" class="button-primary flex-1 rounded-xl py-3">Open</button>
-        </div>
-      </form>
-    }
-
-    @case ('review') {
-      <div class="flex flex-col gap-3">
+      @if (entries().length) {
         @for (note of notes(); track note) {
           <p class="text-xs text-secondary">{{ note }}</p>
         }
@@ -145,7 +113,7 @@
                   <button
                     type="button"
                     class="button-secondary rounded-full px-4 py-2 text-sm"
-                    [disabled]="saving()"
+                    [disabled]="busy()"
                     (click)="sendReply(o.value)"
                   >
                     {{ o.label }}
@@ -153,38 +121,48 @@
                 }
               </div>
             }
-            @if (!q.typed && speech.supported) {
-              <div class="flex items-center gap-2">
-                <ng-container [ngTemplateOutlet]="micButton"></ng-container>
-                <span class="text-xs text-secondary">{{ speech.heard() || 'Or say it' }}</span>
-              </div>
-            }
             @if (q.typed) {
-              <form class="flex items-center gap-2" (ngSubmit)="sendReply(answer())">
-                <input
-                  type="text"
-                  name="answer"
-                  autocomplete="off"
-                  [attr.aria-label]="q.text"
-                  [placeholder]="placeholder()"
-                  [ngModel]="speech.listening() ? speech.heard() : answer()"
-                  (ngModelChange)="answer.set($event)"
-                />
-                @if (speech.supported) {
-                  <ng-container [ngTemplateOutlet]="micButton"></ng-container>
-                }
-                <button type="submit" class="button-primary rounded-xl px-4 py-3" [disabled]="saving()">OK</button>
-              </form>
+              <p class="text-xs text-secondary">
+                {{ speech.supported ? 'Type the answer above, or hold the mic and say it.' : 'Type the answer above.' }}
+              </p>
             }
             <button
               type="button"
               class="self-start bg-transparent! text-[var(--color-secondary)]! text-xs underline"
-              [disabled]="saving()"
+              [disabled]="busy()"
               (click)="skipQuestion()"
             >
               Don't add {{ q.entryIds.length > 1 ? 'these' : 'this' }}
             </button>
           </section>
+        }
+
+        @if (isStatement()) {
+          <fieldset class="flex flex-col gap-2">
+            <legend class="text-sm font-semibold mb-2">Does your FinTrackr balance already include these?</legend>
+            <div class="flex gap-2">
+              <button
+                type="button"
+                class="button-secondary flex-1 rounded-xl py-2 text-sm"
+                [class.selected-card]="balanceIncluded() === true"
+                [attr.aria-pressed]="balanceIncluded() === true"
+                [disabled]="saving()"
+                (click)="balanceIncluded.set(true)"
+              >
+                Yes, keep my balance
+              </button>
+              <button
+                type="button"
+                class="button-secondary flex-1 rounded-xl py-2 text-sm"
+                [class.selected-card]="balanceIncluded() === false"
+                [attr.aria-pressed]="balanceIncluded() === false"
+                [disabled]="saving()"
+                (click)="balanceIncluded.set(false)"
+              >
+                No, update it
+              </button>
+            </div>
+          </fieldset>
         }
 
         <ul class="flex flex-col gap-2">
@@ -224,28 +202,40 @@
                     <p class="text-xs text-secondary">{{ e.check }}</p>
                   }
                 </div>
-                <p
-                  class="text-base font-semibold shrink-0"
-                  [class.text-income]="e.kind === 'income'"
-                >
-                  @if (e.amount !== null) {
-                    {{ e.kind === 'income' ? '+' : e.kind === null ? '' : '−' }}{{ money(e.amount) }}
-                  } @else {
-                    ?
+                <div class="shrink-0 flex flex-col items-end gap-1">
+                  <p class="text-base font-semibold" [class.text-income]="e.kind === 'income'">
+                    @if (e.amount !== null) {
+                      {{ e.kind === 'income' ? '+' : e.kind === null ? '' : '−' }}{{ money(e.amount) }}
+                    } @else {
+                      ?
+                    }
+                  </p>
+                  @if (e.status === 'open' || e.status === 'failed') {
+                    <div class="-mr-2 -mb-2 flex">
+                      @if (!e.blocked) {
+                        <button
+                          type="button"
+                          class="bg-transparent! text-[var(--color-secondary)]! p-2"
+                          [attr.aria-label]="'Edit ' + (e.description || 'entry')"
+                          [attr.aria-expanded]="editing() === e.id"
+                          [disabled]="saving()"
+                          (click)="editing.set(editing() === e.id ? null : e.id)"
+                        >
+                          <ico name="pencil" size="sm"></ico>
+                        </button>
+                      }
+                      <button
+                        type="button"
+                        class="bg-transparent! text-red-600! p-2"
+                        [attr.aria-label]="'Delete ' + (e.description || 'entry')"
+                        [disabled]="saving()"
+                        (click)="remove(e.id)"
+                      >
+                        <ico name="trash" size="sm"></ico>
+                      </button>
+                    </div>
                   }
-                </p>
-                @if (!e.blocked && (e.status === 'open' || e.status === 'failed')) {
-                  <button
-                    type="button"
-                    class="bg-transparent! text-[var(--color-secondary)]! shrink-0 p-1"
-                    [attr.aria-label]="'Edit ' + (e.description || 'entry')"
-                    [attr.aria-expanded]="editing() === e.id"
-                    [disabled]="saving()"
-                    (click)="editing.set(editing() === e.id ? null : e.id)"
-                  >
-                    <ico name="pencil" size="sm"></ico>
-                  </button>
-                }
+                </div>
               </div>
 
               @if (editing() === e.id && !saving()) {
@@ -270,7 +260,7 @@
                   <input
                     type="date"
                     class="w-full"
-                    aria-label="Date"
+                    aria-label="Transaction date"
                     [max]="today()"
                     [ngModel]="e.date"
                     (ngModelChange)="setDate(e.id, $event)"
@@ -308,79 +298,78 @@
             </li>
           }
         </ul>
+      }
+    </div>
 
-        @if (!question()) {
-          <ng-container [ngTemplateOutlet]="problem"></ng-container>
-          <form class="flex items-center gap-2" (ngSubmit)="sendReply(answer())">
-            <input
-              type="text"
-              name="change"
-              autocomplete="off"
-              aria-label="Change the list or add more"
-              [placeholder]="placeholder()"
-              [ngModel]="speech.listening() ? speech.heard() : answer()"
-              (ngModelChange)="answer.set($event)"
-              [disabled]="saving()"
-            />
-            @if (speech.supported) {
-              <ng-container [ngTemplateOutlet]="micButton"></ng-container>
-            }
-            <button type="submit" class="button-secondary rounded-xl px-4 py-3" [disabled]="saving()">OK</button>
-          </form>
-        }
-
-        @if (isStatement()) {
-          <fieldset class="flex flex-col gap-2">
-            <legend class="text-sm font-semibold mb-2">Does your FinTrackr balance already include these?</legend>
-            <div class="flex gap-2">
-              <button
-                type="button"
-                class="button-secondary flex-1 rounded-xl py-2 text-sm"
-                [class.selected-card]="balanceIncluded() === true"
-                [attr.aria-pressed]="balanceIncluded() === true"
-                [disabled]="saving()"
-                (click)="balanceIncluded.set(true)"
-              >
-                Yes, keep my balance
-              </button>
-              <button
-                type="button"
-                class="button-secondary flex-1 rounded-xl py-2 text-sm"
-                [class.selected-card]="balanceIncluded() === false"
-                [attr.aria-pressed]="balanceIncluded() === false"
-                [disabled]="saving()"
-                (click)="balanceIncluded.set(false)"
-              >
-                No, update it
-              </button>
-            </div>
-          </fieldset>
-        }
-
-        <div class="flex gap-2 sticky -bottom-4 -mx-4 px-4 py-3 bg-[var(--color-bg)]">
-          <button
-            type="button"
-            class="button-secondary rounded-xl px-4 py-3"
-            [disabled]="saving()"
-            (click)="startAgain()"
+    <div class="flex min-h-[4.25rem] shrink-0 items-center gap-3 border-t border-[var(--color-border)] pt-3">
+      @if (recording()) {
+        <app-recording-bar
+          class="min-w-0 flex-1"
+          [secondsLeft]="speech.secondsLeft()"
+          [speaking]="speech.speaking()"
+          [heard]="speech.heard()"
+        />
+      } @else {
+        <p class="min-w-0 flex-1 text-xs text-secondary">
+          {{ !speech.supported ? '' : speech.state() === 'finishing' ? 'One moment…' : 'Hold to speak' }}
+        </p>
+        @if (speech.supported) {
+          <select
+            class="w-auto! py-2!"
+            aria-label="Language you speak"
+            [ngModel]="language()"
+            (ngModelChange)="setLanguage($event)"
           >
-            Start again
-          </button>
-          <button
-            type="button"
-            class="button-primary flex-1 rounded-xl py-3 disabled:opacity-60"
-            [disabled]="saving() || needsBalanceAnswer() || !readyCount()"
-            (click)="save()"
-          >
-            @if (saving()) {
-              <ico name="circle-notch-loader" size="sm" [spin]="true"></ico>
-              Saving…
-            } @else {
-              Save {{ readyCount() }}{{ questionsLeft() ? ' ready' : '' }}
+            @for (l of languages; track l.code) {
+              <option [value]="l.code">{{ l.label }}</option>
             }
-          </button>
-        </div>
-      </div>
-    }
-  }
+          </select>
+        }
+        <label
+          class="h-11 w-11 shrink-0 rounded-full button-secondary focus-within:outline-2"
+          [class.opacity-60]="busy()"
+          title="Photo, PDF or CSV"
+        >
+          <ico name="camera" size="md"></ico>
+          <input
+            #files
+            type="file"
+            multiple
+            class="sr-only"
+            aria-label="Add a photo, PDF or CSV"
+            [accept]="accepted"
+            [disabled]="busy()"
+            (change)="onFiles(files)"
+          />
+        </label>
+      }
+      @if (speech.supported) {
+        <button
+          type="button"
+          class="relative h-12 w-12 shrink-0 touch-none rounded-full transition-transform select-none [-webkit-touch-callout:none] disabled:opacity-60 {{
+            recording()
+              ? 'flex items-center justify-center scale-115 bg-red-600! text-white!'
+              : 'button-primary'
+          }}"
+          [attr.aria-label]="recording() ? 'Let go to stop' : 'Hold to speak'"
+          [attr.aria-pressed]="recording()"
+          [disabled]="busy() || speech.state() === 'finishing'"
+          (pointerdown)="holdMic($event)"
+          (pointerup)="speech.release()"
+          (pointercancel)="speech.release()"
+          (lostpointercapture)="speech.release()"
+          (keydown.space)="holdKey($event)"
+          (keyup.space)="$event.preventDefault(); speech.release()"
+          (blur)="speech.release()"
+          (click)="clickMic($event)"
+          (contextmenu)="$event.preventDefault()"
+        >
+          @if (recording()) {
+            <span class="absolute -inset-1.5 rounded-full bg-red-600/30 animate-pulse motion-reduce:animate-none"></span>
+          }
+          <ico [name]="recording() ? 'voice-wave' : 'microphone'" size="md" class="relative"></ico>
+        </button>
+      }
+    </div>
+  </div>
 </ng-template>

@@ -20,8 +20,8 @@ export interface SaveOptions {
   account: Account;
   categories: Category[];
   groups: Group[];
-  /** `false` when the account balance already includes these entries. */
-  moveBalance: boolean;
+  /** The account balance already includes the entries read from a statement. */
+  statementInBalance: boolean;
   /** Called whenever an entry changes, so the list can follow along. */
   onChange: (id: number, patch: Partial<DraftEntry>) => void;
 }
@@ -89,7 +89,7 @@ export class QuickAddSaveService {
     };
     const tx = await this.transactions.createTransaction(payload);
 
-    if (options.moveBalance) {
+    if (!(options.statementInBalance && entry.origin === 'statement')) {
       // The transaction exists now: a balance problem must not make a retry add it again.
       await this.accounts
         .adjustBalanceForTransaction(account.id || account.uid, amount, entry.kind === 'income' ? 'income' : 'expense')

@@ -198,7 +198,7 @@ function readAnswer(question: Question, answer: string, ctx: RuleContext): Patch
       if (isSplit === null) return null;
       return (e) => ({
         confirm: without(e, 'split'),
-        ...(isSplit && yesOrNo(text) !== false ? { kind: 'split' } : { groupId: null, sharing: null }),
+        ...(isSplit && yesOrNo(text) !== false ? { kind: 'split' } : { groupId: null, sharing: null, paidBy: null }),
       });
     }
     case 'date': {

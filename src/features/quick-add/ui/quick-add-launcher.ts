@@ -17,10 +17,10 @@ const SHOW_ON = /^\/user\/(?:dashboard|transactions\/list|groups|budgets|goals|r
       <button
         type="button"
         class="fixed bottom-20 right-4 z-10 h-12 w-12 rounded-full button-primary shadow-lg"
-        aria-label="Quick add by voice, photo or file"
+        aria-label="Magic Add: by voice, photo or file"
         (click)="open.set(true)"
       >
-        <ico name="microphone" size="md"></ico>
+        <ico name="ai-sparkles" size="md"></ico>
       </button>
     }
     @defer (when open()) {

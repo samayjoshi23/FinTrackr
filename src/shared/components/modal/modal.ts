@@ -53,6 +53,8 @@ export class Modal {
   private pendingOnHide?: () => void;
 
   readonly title = input<string>('');
+  /** Icon in front of the title. */
+  readonly titleIcon = input<string>('');
   /** Content from the host component (`<ng-template #x>` + `[bodyTemplate]="x"`). */
   readonly bodyTemplate = input.required<TemplateRef<unknown>>();
   readonly templateContext = input<Record<string, unknown>>({});

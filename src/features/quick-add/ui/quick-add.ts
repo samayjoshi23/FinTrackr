@@ -1,6 +1,5 @@
-import { Component, computed, DestroyRef, inject, model, signal, viewChild } from '@angular/core';
+import { afterNextRender, Component, computed, ElementRef, inject, Injector, model, signal, viewChild } from '@angular/core';
 import { Auth } from '@angular/fire/auth';
-import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { date } from '../../../core/date';
 import { Icon } from '../../../shared/components/icon/icon';
@@ -16,7 +15,7 @@ import { Category } from '../../categories/types';
 import { GroupsService } from '../../groups/groups.service';
 import { TransactionsService } from '../../transactions/transactions.service';
 import { paymentSourceOptions } from '../../transactions/types';
-import { runCommand } from '../engine/commands';
+import { addedInReply, changesOther, runCommand } from '../engine/commands';
 import { markDuplicates, noteRepeats } from '../engine/duplicates';
 import { applyAnswer, isOpen, isReady, missing, nextQuestion, Question, yesOrNo } from '../engine/questions';
 import { parseSentence } from '../engine/sentence.parser';
@@ -28,8 +27,9 @@ import { ACCEPTED_FILES, readDocument } from '../readers/document.reader';
 import { nameKey } from '../rules/words';
 import { PdfPasswordNeeded } from '../readers/pdf.reader';
 import { SPEECH_LANGUAGES, SpeechReader } from '../readers/speech.reader';
+import { RecordingBar } from './recording-bar';
 
-type Step = 'input' | 'working' | 'password' | 'review';
+type Step = 'ready' | 'working' | 'password';
 const LANGUAGE_KEY = 'fintrackr-quick-add-language';
 
 /** Files still to read, and what came out of the ones before them. */
@@ -37,13 +37,11 @@ interface FileQueue {
   files: File[];
   entries: DraftEntry[];
   notes: string[];
-  seen: Set<string>;
-  isStatement: boolean;
 }
 
 @Component({
   selector: 'app-quick-add',
-  imports: [FormsModule, Icon, Modal, NgTemplateOutlet],
+  imports: [FormsModule, Icon, Modal, RecordingBar],
   providers: [SpeechReader],
   templateUrl: './quick-add.html',
 })
@@ -58,9 +56,11 @@ export class QuickAdd {
   readonly speech = inject(SpeechReader);
 
   readonly open = model(false);
-  readonly step = signal<Step>('input');
+  readonly step = signal<Step>('ready');
+  /** The one text box: new entries, an answer, or a change to the list. */
   readonly text = signal('');
-  readonly answer = signal('');
+  /** The last recording that was understood, to compare with the rows. */
+  readonly said = signal('');
   readonly password = signal('');
   readonly passwordWrong = signal(false);
   readonly progress = signal('');
@@ -69,7 +69,6 @@ export class QuickAdd {
   readonly entries = signal<DraftEntry[]>([]);
   readonly editing = signal<number | null>(null);
   readonly saving = signal(false);
-  readonly isStatement = signal(false);
   /** Does the account balance already include the statement's entries? `null`: not answered. */
   readonly balanceIncluded = signal<boolean | null>(null);
 
@@ -87,7 +86,13 @@ export class QuickAdd {
   private readonly events = inject(QuickAddEvents);
   private readonly modal = viewChild.required(Modal);
   private readonly account = signal<Account | null>(null);
+  private readonly list = viewChild<ElementRef<HTMLElement>>('list');
+  private readonly injector = inject(Injector);
   private queue: FileQueue | null = null;
+  /** Statement rows that were read, and the entry each became. */
+  private readonly seen = new Map<string, number>();
+  /** Text that was already tried and not understood: a new recording replaces it. */
+  private failedText = '';
   private wrongAnswers = 0;
   /** Goes up when the pop-up closes, so late results of an earlier run are dropped. */
   private run = 0;
@@ -108,7 +113,9 @@ export class QuickAdd {
   readonly placeholder = computed(() => {
     switch (this.question()?.field) {
       case undefined:
-        return 'make lunch 250, remove petrol, 150 chai';
+        return this.entries().length
+          ? 'Add more, or "make lunch 250"'
+          : '450 lunch, 1200 electricity by card';
       case 'amount':
       case 'unusual':
         return 'Amount';
@@ -121,11 +128,17 @@ export class QuickAdd {
   readonly question = computed(() => nextQuestion(this.entries(), this.ctx(), (n) => this.money(n)));
   readonly questionsLeft = computed(() => this.entries().filter((e) => isOpen(e) && missing(e)).length);
   readonly readyCount = computed(() => this.entries().filter(isReady).length);
+  readonly isStatement = computed(() => this.entries().some((e) => e.origin === 'statement' && isOpen(e)));
   readonly needsBalanceAnswer = computed(() => this.isStatement() && this.balanceIncluded() === null);
-
-  constructor() {
-    inject(DestroyRef).onDestroy(() => this.speech.cancel());
-  }
+  readonly busy = computed(() => this.saving() || this.step() !== 'ready');
+  readonly recording = computed(() => ['starting', 'listening'].includes(this.speech.state()));
+  /** The box, with the words of a running recording as they are recognised. */
+  readonly shownText = computed(() =>
+    this.speech.state() === 'off' ? this.text() : [this.text(), this.speech.heard()].filter(Boolean).join(' '),
+  );
+  readonly canReset = computed(
+    () => !this.saving() && (this.step() !== 'ready' || !!this.entries().length || !!this.text() || !!this.error()),
+  );
 
   // ─── Getting text in ───────────────────────────────────────────────────────
 
@@ -138,28 +151,55 @@ export class QuickAdd {
     }
   }
 
-  toggleMic(): void {
-    if (this.speech.listening()) return this.speech.stop();
+  holdMic(event?: PointerEvent): void {
+    if (this.busy() || (event && event.button !== 0)) return;
+    // Keeps the button "held" when the finger slides off it.
+    (event?.target as Element | undefined)?.setPointerCapture?.(event!.pointerId);
     this.error.set('');
-    this.speech.start(this.language(), (heard) => {
-      if (this.step() === 'review') {
-        this.sendReply(heard);
-      } else {
-        this.text.set(heard);
-        void this.readText();
-      }
+    if (this.text() === this.failedText) this.text.set('');
+    this.speech.hold(this.language(), (heard) => {
+      this.text.update((typed) => [typed, heard].filter(Boolean).join(' '));
+      void this.send().then(() => !this.text() && this.said.set(heard));
     });
   }
 
-  async readText(): Promise<void> {
-    if (!this.text().trim()) return;
+  holdKey(event: Event): void {
+    event.preventDefault();
+    if (!(event as KeyboardEvent).repeat) this.holdMic();
+  }
+
+  /** Screen readers click without holding: the first click starts, the next one stops. */
+  clickMic(event: MouseEvent): void {
+    if (event.detail !== 0) return;
+    if (this.recording()) this.speech.release();
+    else this.holdMic();
+  }
+
+  onEnter(event: Event): void {
+    if ((event as KeyboardEvent).isComposing || (event as KeyboardEvent).shiftKey) return;
+    event.preventDefault();
+    void this.send();
+  }
+
+  /** The button next to the text: first reads what is in the box, then creates the entries. */
+  async send(): Promise<void> {
+    if (this.busy() || this.speech.state() !== 'off') return;
+    const value = this.text();
+    if (!value.trim()) return this.save();
+    this.said.set('');
+    if (this.entries().length) this.sendReply(value);
+    else await this.readText();
+    this.failedText = this.text();
+  }
+
+  private async readText(): Promise<void> {
     await this.attempt('Reading…', async () => {
       const entries = parseSentence(this.text(), this.ctx());
       if (!entries.length) {
         throw new QuickAddError('Not added: I couldn\'t find an amount or an item. Try "450 lunch".');
       }
-      noteRepeats(entries, this.history());
-      this.show(entries, [], false);
+      this.addSpoken(entries);
+      this.cleared();
     });
   }
 
@@ -167,7 +207,7 @@ export class QuickAdd {
     const files = Array.from(input.files ?? []);
     input.value = '';
     if (!files.length) return;
-    this.queue = { files, entries: [], notes: [], seen: new Set(), isStatement: false };
+    this.queue = { files, entries: [], notes: [] };
     await this.readFiles();
   }
 
@@ -198,29 +238,33 @@ export class QuickAdd {
         if (stale()) return;
         password = undefined;
         q.files.shift();
-        q.isStatement ||= result.isStatement;
         q.notes.push(...result.notes);
         // Two screenshots of one statement often overlap. Same row, same balance: once is enough.
-        const isNew = (e: DraftEntry) => {
+        const before = [...this.entries(), ...q.entries];
+        const listed = new Set(before.map((e) => e.id));
+        const key = (e: DraftEntry) => {
           const balance = result.balances.get(e.id);
-          return balance == null || !q.seen.has(rowKey(e, balance));
+          return balance == null ? null : rowKey(e, balance);
         };
-        const fresh = result.entries.filter(isNew);
+        const fresh = result.entries.filter((e) => !listed.has(this.seen.get(key(e) ?? '') ?? -1));
         for (const e of fresh) {
-          const balance = result.balances.get(e.id);
-          if (balance != null) q.seen.add(rowKey(e, balance));
+          const k = key(e);
+          if (k) this.seen.set(k, e.id);
         }
-        if (result.isStatement && q.entries.length) markOverlap(fresh, q.entries, result.balances);
+        if (result.isStatement) markOverlap(fresh, before, result.balances);
         q.entries.push(...fresh);
       }
       await this.findDuplicates(q.entries);
       if (stale()) return;
       this.queue = null;
-      this.show(q.entries, [...new Set(q.notes)], q.isStatement);
+      this.notes.update((notes) => [...new Set([...notes, ...q.notes])]);
+      if (q.entries.some((e) => e.origin === 'statement')) this.balanceIncluded.set(null);
+      this.append(q.entries);
+      if (!q.entries.length) throw new QuickAddError('Everything in this file is already in the list.');
     });
   }
 
-  /** Runs one reading step with the spinner, and returns to the start with a message if it fails. */
+  /** Runs one reading step with the spinner, and shows a message if it fails. */
   private async attempt(label: string, work: (stale: () => boolean) => Promise<void>): Promise<void> {
     const run = this.run;
     const stale = () => run !== this.run;
@@ -231,12 +275,13 @@ export class QuickAdd {
       await this.loadContext();
       if (stale()) return;
       await work(stale);
+      if (!stale() && this.step() === 'working') this.step.set('ready');
     } catch (e) {
       if (stale()) return;
       if (!(e instanceof QuickAddError)) console.error(e);
       this.queue = null;
       this.error.set(e instanceof QuickAddError ? e.message : 'Not added: something went wrong while reading this.');
-      this.step.set('input');
+      this.step.set('ready');
     }
   }
 
@@ -268,29 +313,40 @@ export class QuickAdd {
     markDuplicates(entries, this.history());
   }
 
-  private show(entries: DraftEntry[], notes: string[], isStatement: boolean): void {
-    this.entries.set(entries);
-    this.notes.set(notes);
-    this.isStatement.set(isStatement);
-    this.balanceIncluded.set(null);
-    this.editing.set(null);
-    this.answer.set('');
-    this.wrongAnswers = 0;
-    this.step.set('review');
+  private addSpoken(entries: DraftEntry[]): void {
+    noteRepeats(entries, this.history());
+    this.append(entries);
+  }
+
+  /** New rows go below the ones already there, and into view unless there is something to answer. */
+  private append(entries: DraftEntry[]): void {
+    this.entries.update((list) => [...list, ...entries]);
+    afterNextRender(
+      () => {
+        const list = this.list()?.nativeElement;
+        list?.scrollTo({ top: this.question() || this.needsBalanceAnswer() ? 0 : list.scrollHeight });
+      },
+      { injector: this.injector },
+    );
   }
 
   // ─── Follow-ups and corrections ────────────────────────────────────────────
 
-  /** Typed or spoken: an answer if something was asked, or else a change to the list. */
+  /** Typed, spoken or tapped: an answer if something was asked, or else a change to the list. */
   sendReply(value: string): void {
-    this.answer.set(value);
-    if (!value.trim() || this.saving()) return;
+    if (!value.trim() || this.busy()) return;
     const question = this.question();
     if (!question) return this.sendCommand(value);
+    const added = addedInReply(this.entries(), question, value, this.ctx());
+    if (added.length) {
+      this.addSpoken(added);
+      return this.cleared();
+    }
+    // "remove lunch" also makes sense while a question about something else is open.
+    const command = runCommand(this.entries(), value, this.ctx());
+    if (command?.do === 'change' && changesOther(this.entries(), command.entries, question)) return this.sendCommand(value);
     const next = applyAnswer(this.entries(), question, value, this.ctx());
     if (next) return this.accept(question, next);
-    // "remove lunch" also makes sense while a question is open.
-    const command = runCommand(this.entries(), value, this.ctx());
     if (command?.do === 'change' || command?.do === 'add') return this.sendCommand(value);
 
     this.wrongAnswers++;
@@ -331,21 +387,28 @@ export class QuickAdd {
         }
         return;
       case 'change':
+        noteRepeats(command.entries.slice(this.entries().length), this.history());
         this.entries.set(command.entries);
         return this.cleared();
       case 'add':
-        noteRepeats(command.added, this.history());
-        this.entries.update((list) => [...list, ...command.added]);
+        this.addSpoken(command.added);
         return this.cleared();
       case 'ask':
         return this.error.set('Which one? Say its name too, like "make lunch 250".');
-      default:
-        return this.error.set('I didn\'t get that. Try "make lunch 250", "remove petrol" or "150 chai".');
+      default: {
+        // "bought milk": no amount yet, so it is asked for, like in the first recording.
+        const added = parseSentence(value, this.ctx());
+        if (!added.length) {
+          return this.error.set('I didn\'t get that. Try "make lunch 250", "remove petrol" or "150 chai".');
+        }
+        this.addSpoken(added);
+        return this.cleared();
+      }
     }
   }
 
   private cleared(): void {
-    this.answer.set('');
+    this.text.set('');
     this.error.set('');
     this.wrongAnswers = 0;
   }
@@ -353,6 +416,11 @@ export class QuickAdd {
   skipQuestion(): void {
     for (const id of this.question()?.entryIds ?? []) this.patch(id, { selected: false });
     this.cleared();
+  }
+
+  remove(id: number): void {
+    this.entries.update((list) => list.filter((e) => e.id !== id));
+    if (!this.entries().length) this.reset();
   }
 
   patch(id: number, patch: Partial<DraftEntry>): void {
@@ -387,19 +455,34 @@ export class QuickAdd {
     );
   }
 
-  startAgain(): void {
+  /** Back from the password question; the list stays. */
+  cancelFiles(): void {
+    this.queue = null;
+    this.password.set('');
+    this.step.set('ready');
+  }
+
+  /** Empties everything, and drops what is still being read. */
+  reset(): void {
+    this.run++;
     this.speech.cancel();
     this.queue = null;
+    this.seen.clear();
     this.entries.set([]);
-    this.error.set('');
-    this.step.set('input');
+    this.notes.set([]);
+    this.balanceIncluded.set(null);
+    this.editing.set(null);
+    this.password.set('');
+    this.said.set('');
+    this.cleared();
+    this.step.set('ready');
   }
 
   // ─── Saving ────────────────────────────────────────────────────────────────
 
   async save(): Promise<void> {
     const account = this.account();
-    if (this.saving() || !account || this.needsBalanceAnswer() || !this.readyCount()) return;
+    if (this.busy() || !account || this.needsBalanceAnswer() || !this.readyCount()) return;
     this.speech.cancel();
     this.saving.set(true);
     this.error.set('');
@@ -408,14 +491,14 @@ export class QuickAdd {
         account,
         categories: this.categories(),
         groups: this.groups(),
-        moveBalance: !this.isStatement() || this.balanceIncluded() === false,
+        statementInBalance: this.balanceIncluded() === true,
         onChange: (id, patch) => this.patch(id, patch),
       });
       if (saved) {
         this.notifier.success(saved === 1 ? '1 transaction added.' : `${saved} transactions added.`);
         this.events.saved$.next();
       }
-      if (failed) this.error.set(`${failed} not added. Tap save to try again.`);
+      if (failed) this.error.set(`${failed} not added. Tap create to try again.`);
     } finally {
       this.saving.set(false);
     }
@@ -428,10 +511,7 @@ export class QuickAdd {
   onClosed(): void {
     const left = this.entries().filter((e) => isOpen(e) || e.blocked).length;
     if (left) this.notifier.show(left === 1 ? '1 transaction not added.' : `${left} transactions not added.`);
-    this.run++;
-    this.startAgain();
-    this.text.set('');
-    this.password.set('');
+    this.reset();
     this.account.set(null); // read fresh next time: another account may be selected
   }
 

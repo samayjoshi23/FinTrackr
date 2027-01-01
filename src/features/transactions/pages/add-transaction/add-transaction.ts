@@ -93,6 +93,10 @@ export class AddTransaction {
     }
   }
 
+  readonly today = date().format('YYYY-MM-DD');
+  /** The day the money moved. When it was recorded is stored separately, as `createdAt`. */
+  transactionDate = signal(this.today);
+
   transaction = signal<TransactionRecord>({
     uid: '',
     accountId: '',
@@ -161,7 +165,7 @@ export class AddTransaction {
         icon: this.transaction().icon ?? null,
         type: this.transaction().type,
         source: this.transaction().source ?? null,
-        date: date().format('YYYY-MM-DD'),
+        date: this.transactionDate(),
         ...(rec
           ? { linkedObject: { type: 'recurring', id: rec.uid, recordId: rec.uid } }
           : {}),
@@ -179,7 +183,10 @@ export class AddTransaction {
         void this.transactionsService
           .updateRecurringTransaction(rec.uid, {
             transactionId: transactionResponse.uid,
-            lastPaymentDate: new Date(),
+            lastPaymentDate:
+              this.transactionDate() === this.today
+                ? new Date()
+                : new Date(`${this.transactionDate()}T00:00:00`),
             nextPaymentDate: next,
           })
           .catch((e) => console.error(e));
