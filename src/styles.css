@@ -243,6 +243,13 @@ router-outlet + * > * > *:nth-child(n + 6) {
   background-color: var(--color-bg);
 }
 
+/* Space at the end of a page, so the floating button never covers the last row. */
+.fab-room::after {
+  content: '';
+  flex: none;
+  height: 2.5rem;
+}
+
 /* The virtual scroller sizes its rows to their longest text, which pushed amounts off narrow
    screens. Keep rows as wide as the list so long text can truncate. */
 .cdk-virtual-scroll-orientation-vertical > .cdk-virtual-scroll-content-wrapper {

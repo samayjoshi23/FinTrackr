@@ -1,6 +1,7 @@
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { UserProfile } from 'firebase/auth';
 import { CommonModule } from '@angular/common';
+import { ConnectedPosition, OverlayModule } from '@angular/cdk/overlay';
 import { Icon } from '../../../shared/components/icon/icon';
 import { quickActions } from '../types';
 import { AccountsService } from '../../accounts/accounts.service';
@@ -20,11 +21,12 @@ import { SignedAmountPipe } from '../../../shared/pipes/signed-amount.pipe';
 import { RecordAction, RecordActionType } from '../../../shared/enums/recordActions.enum';
 import { NotificationService } from '../../../features/notifications/notification.service';
 import { AuthService } from '../../../core/auth/auth.service';
+import { QuickAddIntro } from '../../quick-add/ui/quick-add-intro';
 import { PrivacyPreferencesService } from '../../../core/services/privacy-preferences.service';
 
 @Component({
   selector: 'app-dashboard',
-  imports: [CommonModule, Icon, TransactionDetailModal, SignedAmountPipe, InstallBanner],
+  imports: [CommonModule, OverlayModule, Icon, TransactionDetailModal, SignedAmountPipe, InstallBanner, QuickAddIntro],
   templateUrl: './dashboard.html',
   styleUrl: './dashboard.css',
 })
@@ -65,6 +67,9 @@ export class Dashboard {
   selectedTransaction = signal<TransactionRecord | null>(null);
 
   accountSwitcherOpen = signal(false);
+  readonly switcherPosition: ConnectedPosition[] = [
+    { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 8 },
+  ];
   private longPressTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Current calendar month summary from {@link ReportsService.ensureCurrentMonthReport}. */
@@ -264,6 +269,10 @@ export class Dashboard {
       clearTimeout(this.longPressTimer);
       this.longPressTimer = null;
     }
+  }
+
+  openAccountSwitcher(): void {
+    this.accountSwitcherOpen.set(true);
   }
 
   closeAccountSwitcher(): void {

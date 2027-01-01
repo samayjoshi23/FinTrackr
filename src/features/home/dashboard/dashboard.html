@@ -1,4 +1,4 @@
-<div class="container-layout p-4 md:p-5">
+<div class="container-layout fab-room p-4 md:p-5">
   <!-- Header -->
   <header class="flex flex-col gap-3">
     <div class="flex items-center justify-between">
@@ -25,54 +25,72 @@
           }
         </div>
         <div
-          class="relative flex items-center gap-2 h-9 rounded-full bg-secondary-light cursor-pointer select-none hover:opacity-90 transition-opacity"
-          role="button"
-          tabindex="0"
-          aria-label="Profile and account"
-          (keydown.enter)="goToProfile()"
-          (pointerdown)="onAvatarPointerDown()"
-          (pointerup)="onAvatarPointerUp()"
-          (pointerleave)="onAvatarPointerLeave()"
-          (contextmenu)="$event.preventDefault()"
+          cdkOverlayOrigin
+          #chip="cdkOverlayOrigin"
+          class="flex items-center h-9 rounded-full bg-secondary-light select-none"
         >
+          <!-- Name: a tap opens the switcher. Picture: a tap opens the profile, a long press the switcher. -->
           @if (selectedAccount(); as account) {
-            <span class="pl-3 max-w-28 md:max-w-48 truncate text-sm title-font">{{ account.name }}</span>
-          }
-          @if (userPhotoURL()) {
-            <img
-              [src]="userPhotoURL()"
-              alt="Profile"
-              class="h-9 w-9 shrink-0 rounded-full object-cover"
-              referrerpolicy="no-referrer"
-              draggable="false"
-            />
-          } @else {
-            <div
-              class="h-9 w-9 shrink-0 rounded-full bg-primary-light flex items-center justify-center text-xs font-medium uppercase title-font text-primary"
+            <button
+              type="button"
+              class="h-full cursor-pointer rounded-l-full bg-transparent! text-[var(--color-text)]! pl-3 pr-2 max-w-33 md:max-w-53 truncate text-sm! title-font hover:opacity-80 transition-opacity"
+              [attr.aria-label]="'Switch account, now ' + account.name"
+              [attr.aria-expanded]="accountSwitcherOpen()"
+              (click)="openAccountSwitcher()"
+              (contextmenu)="$event.preventDefault()"
             >
-              {{ userInitials() }}
-            </div>
+              {{ account.name }}
+            </button>
           }
+          <div
+            class="h-9 w-9 shrink-0 cursor-pointer rounded-full hover:opacity-90 transition-opacity"
+            role="button"
+            tabindex="0"
+            aria-label="Profile"
+            (keydown.enter)="goToProfile()"
+            (pointerdown)="onAvatarPointerDown()"
+            (pointerup)="onAvatarPointerUp()"
+            (pointerleave)="onAvatarPointerLeave()"
+            (contextmenu)="$event.preventDefault()"
+          >
+            @if (userPhotoURL()) {
+              <img
+                [src]="userPhotoURL()"
+                alt=""
+                class="h-9 w-9 rounded-full object-cover"
+                referrerpolicy="no-referrer"
+                draggable="false"
+              />
+            } @else {
+              <div
+                class="h-9 w-9 rounded-full bg-primary-light flex items-center justify-center text-xs font-medium uppercase title-font text-primary"
+              >
+                {{ userInitials() }}
+              </div>
+            }
+          </div>
 
           <!-- Account Switcher Dropdown -->
-          @if (accountSwitcherOpen()) {
-            <div
-              class="account-switcher-backdrop"
-              (pointerdown)="$event.stopPropagation()"
-              (pointerup)="$event.stopPropagation()"
-              (click)="closeAccountSwitcher()"
-            ></div>
-            <div class="account-switcher-dropdown card-light"
-              (pointerdown)="$event.stopPropagation()"
-              (pointerup)="$event.stopPropagation()"
-            >
+          <ng-template
+            cdkConnectedOverlay
+            [cdkConnectedOverlayOrigin]="chip"
+            [cdkConnectedOverlayOpen]="accountSwitcherOpen()"
+            [cdkConnectedOverlayPositions]="switcherPosition"
+            [cdkConnectedOverlayHasBackdrop]="true"
+            cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+            (backdropClick)="closeAccountSwitcher()"
+            (detach)="closeAccountSwitcher()"
+          >
+            <div class="account-switcher-dropdown card-light">
               <p class="text-xs text-secondary font-light px-3 pt-2 pb-1">Switch account</p>
               @for (acc of accounts(); track acc.id) {
                 <div
-                  type="button"
+                  role="button"
+                  tabindex="0"
                   class="account-switcher-item"
                   [class.active]="acc.id === selectedAccount()?.id"
                   (click)="switchAccount(acc.id)"
+                  (keydown.enter)="switchAccount(acc.id)"
                 >
                   <span class="text-sm title-font truncate">{{ acc.name }}</span>
                   @if (acc.id === selectedAccount()?.id) {
@@ -81,7 +99,7 @@
                 </div>
               }
             </div>
-          }
+          </ng-template>
         </div>
       </div>
     </div>
@@ -199,6 +217,7 @@
   </header>
 
   <app-install-banner />
+  <app-quick-add-intro />
 
   <!-- Quick Actions -->
   <div class="flex flex-col gap-3 mb-3">

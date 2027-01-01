@@ -26,6 +26,13 @@
   min-height: 20rem;
 }
 
+/* Lets the last row scroll clear of the floating button. */
+.tx-scroll-viewport::after {
+  content: '';
+  display: block;
+  height: 4rem;
+}
+
 /* Sticky totals strip sits just above the app-snackbar and summarizes the
    applied filter set. Uses the scroll container's own bottom so it doesn't
    need any global positioning to stay above the bottom nav. */
