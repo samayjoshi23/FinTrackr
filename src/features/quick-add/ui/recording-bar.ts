@@ -9,7 +9,7 @@ const QUIET = 0.1;
   selector: 'app-recording-bar',
   template: `
     <p
-      class="flex items-center gap-2 text-xs font-semibold tabular-nums"
+      class="flex items-center gap-2 self-start text-xs leading-none font-semibold tabular-nums"
       [class.text-red-600]="secondsLeft() <= 5"
       role="timer"
       [attr.aria-label]="secondsLeft() + ' seconds left'"
@@ -17,13 +17,14 @@ const QUIET = 0.1;
       <span class="h-2 w-2 rounded-full bg-red-600 animate-pulse motion-reduce:animate-none"></span>
       {{ clock() }} left
     </p>
-    <div class="flex h-8 items-center justify-between gap-[3px] text-red-600" aria-hidden="true">
+    <div class="flex h-6 items-center justify-between gap-[3px] text-red-600" aria-hidden="true">
       @for (level of levels(); track $index) {
-        <span class="w-0 max-w-1 flex-1 rounded-full bg-current" [style.height.%]="level * 100"></span>
+        <span class="min-h-[3px] w-0 max-w-[3px] flex-1 rounded-full bg-current" [style.height.%]="level * 100"></span>
       }
     </div>
   `,
-  host: { class: 'flex flex-col gap-1' },
+  // The empty third row keeps the wave level with the middle of the mic button.
+  host: { class: 'grid grid-rows-[1fr_auto_1fr] gap-1' },
 })
 export class RecordingBar {
   readonly secondsLeft = input.required<number>();
