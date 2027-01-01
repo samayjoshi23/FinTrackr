@@ -9,7 +9,8 @@ import { HISTORY_PAGE_SIZE, TransactionSyncService } from './transaction-sync.se
 import { RemoteTxChange, RemoteTxDoc, TransactionRemote } from './transaction-remote';
 
 const ACCOUNT = 'acc-1';
-const now = new Date();
+// A fixed day: with the real date, "the 2nd of this month" is still to come on the 1st.
+const now = new Date(2026, 6, 20, 12);
 const monthsAgo = (n: number, day = 15) => new Date(now.getFullYear(), now.getMonth() - n, day);
 
 /** In-memory Firestore stand-in that honors the same filters as the real queries. */
@@ -123,6 +124,7 @@ describe('TransactionSyncService', () => {
   let sync: TransactionSyncService;
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now });
     remote = new FakeRemote();
     cache = new FakeCache();
     pendingDeletes = new Set();
@@ -141,6 +143,8 @@ describe('TransactionSyncService', () => {
     });
     sync = TestBed.inject(TransactionSyncService);
   });
+
+  afterEach(() => vi.useRealTimers());
 
   it('bootstraps only the recent window and records that older history exists', async () => {
     remote.add('recent', monthsAgo(0, 1));
